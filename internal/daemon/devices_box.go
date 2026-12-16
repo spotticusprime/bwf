@@ -549,7 +549,7 @@ func (d *Daemon) enrolCandidate(id string, c state.EnrolCandidate) (state.Device
 	if err != nil {
 		return state.Device{}, state.BackupSet{}, err
 	}
-	holdsRepo := d.setsDirHoldsRepo()
+	holdsRepo, repoErr := d.setsDirHoldsRepo()
 	caps := d.friendCaps()
 	now := c.ReceivedAt
 	var dev state.Device
@@ -620,8 +620,8 @@ func (d *Daemon) enrolCandidate(id string, c state.EnrolCandidate) (state.Device
 			set = b
 		}
 		if s.Recovery.HouseholdKey.IsZero() {
-			if holdsRepo {
-				return errSetsNeedImport
+			if err := newKeyAllowed(holdsRepo, repoErr); err != nil {
+				return err
 			}
 			s.Recovery = state.Recovery{HouseholdKey: key.Secret(), CreatedAt: now}
 			keyMade = true

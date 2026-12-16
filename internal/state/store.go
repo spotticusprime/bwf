@@ -44,6 +44,19 @@ var migrations = []func(doc map[string]json.RawMessage) error{
 // closed but before it is renamed. A non-nil error aborts the write.
 var afterTempWrite func() error
 
+// afterRename is a test hook, called after the temp file has replaced
+// state.json. A non-nil error stands for a failed sync of the directory.
+var afterRename func() error
+
+// notDurableError is write's error once the new file has replaced
+// state.json: the change is in effect (this process and every later
+// start read the new file), only the sync of the directory failed, so a
+// power cut could still bring the old file back.
+type notDurableError struct{ err error }
+
+func (e *notDurableError) Error() string { return e.err.Error() }
+func (e *notDurableError) Unwrap() error { return e.err }
+
 // Options configure Open.
 type Options struct {
 	Logger *slog.Logger
@@ -99,7 +112,7 @@ func Open(dataDir string, opts Options) (*Store, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := st.write(s); err != nil {
+		if err := st.commit(s); err != nil {
 			return nil, err
 		}
 		st.cur = s
@@ -235,7 +248,7 @@ func (st *Store) load(data []byte) (*State, error) {
 		return nil, fmt.Errorf("state.json is invalid: %w", err)
 	}
 	if migrated {
-		if err := st.write(s); err != nil {
+		if err := st.commit(s); err != nil {
 			return nil, err
 		}
 	}
@@ -391,18 +404,42 @@ func (st *Store) write(s *State) (err error) {
 		return fmt.Errorf("state: rename temp file: %w", err)
 	}
 	// The rename is done; a failure below cannot undo it, so do not remove
-	// anything. Sync the directory so the rename survives a crash.
+	// anything. Sync the directory so the rename survives a crash. A
+	// failure here is a notDurableError: the caller must not treat the
+	// state as unchanged (commit).
+	if afterRename != nil {
+		if herr := afterRename(); herr != nil {
+			return &notDurableError{fmt.Errorf("state: sync data directory: %w", herr)}
+		}
+	}
 	if runtime.GOOS != "windows" {
 		d, derr := os.Open(st.dir)
 		if derr != nil {
-			return fmt.Errorf("state: open data directory: %w", derr)
+			return &notDurableError{fmt.Errorf("state: open data directory: %w", derr)}
 		}
 		defer d.Close()
 		if derr := d.Sync(); derr != nil {
-			return fmt.Errorf("state: sync data directory: %w", derr)
+			return &notDurableError{fmt.Errorf("state: sync data directory: %w", derr)}
 		}
 	}
 	return nil
+}
+
+// commit writes s (write). An error means nothing changed: state.json is
+// the file it was. Once the new file has replaced state.json the change
+// is in effect, and commit returns nil even if the directory could then
+// not be synced: that is logged, since a power cut could undo the change,
+// but answering "failed" would leave this process on the old state while
+// the disk, and so the next start, has the new one.
+func (st *Store) commit(s *State) error {
+	err := st.write(s)
+	var nd *notDurableError
+	if errors.As(err, &nd) {
+		st.log.Warn("state: the new "+FileName+" is in place, but the data directory could not be synced: "+
+			"the change is in effect and might not survive a power cut", "err", nd.err)
+		return nil
+	}
+	return err
 }
 
 // Get returns a deep copy of the current state.
@@ -414,8 +451,10 @@ func (st *Store) Get() *State {
 
 // Update calls fn with a deep copy, under the store mutex. If fn returns an
 // error, nothing changes. Otherwise the copy is validated and written
-// atomically, and only then does it become the current state. fn must not
-// block on the network: do I/O before or after Update, not inside it.
+// atomically, and only then does it become the current state. An error
+// always means that neither the file nor the current state changed
+// (commit). fn must not block on the network: do I/O before or after
+// Update, not inside it.
 func (st *Store) Update(fn func(*State) error) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -423,7 +462,7 @@ func (st *Store) Update(fn func(*State) error) error {
 	if err := fn(next); err != nil {
 		return err
 	}
-	if err := st.write(next); err != nil { // validates first
+	if err := st.commit(next); err != nil { // validates first
 		return err
 	}
 	st.cur = next

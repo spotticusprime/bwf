@@ -266,6 +266,54 @@ func TestNoNewKeyOverRepositories(t *testing.T) {
 	}
 }
 
+// TestNoNewKeyWhenSetsUnreadable: a new household key could not open
+// repositories made with an earlier one, so none is made unless bwfd
+// could look at <data>/sets and found no repository. A sets folder that
+// cannot be read used to count as "holds none" (here it is a file, which
+// fails for every user; the usual case is its permissions).
+func TestNoNewKeyWhenSetsUnreadable(t *testing.T) {
+	t.Parallel()
+	w := newTestWorld(t)
+	a := w.newBox("Alice", func(c *Config) { c.ResticPath = filepath.Join(t.TempDir(), "none") })
+	sets := filepath.Join(a.cfg.DataDir, "sets")
+	if err := os.WriteFile(sets, []byte("not a folder"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.d.setsDirHoldsRepo(); err == nil {
+		t.Fatal("a sets path that cannot be listed was read as holding no repository")
+	}
+	code, body := a.rawCall("POST", "/v1/sets", `{"label":"Fresh","sources":[`+jsonString(t.TempDir())+`]}`)
+	if code != http.StatusConflict || !strings.Contains(body, "could not check") || !strings.Contains(body, "recovery import") {
+		t.Errorf("create = %d %s", code, body)
+	}
+	if code, body := a.rawCall("POST", "/v1/recovery/init", `{}`); code != http.StatusConflict || !strings.Contains(body, "could not check") {
+		t.Errorf("init = %d %s", code, body)
+	}
+	if a.status().Recovery.Initialized {
+		t.Error("a key was made")
+	}
+
+	// A folder that is not there holds none; nor does one with a set's
+	// folder without a repository, or with a stray file.
+	if err := os.Remove(sets); err != nil {
+		t.Fatal(err)
+	}
+	if holds, err := a.d.setsDirHoldsRepo(); holds || err != nil {
+		t.Fatalf("no sets folder: %v %v", holds, err)
+	}
+	os.MkdirAll(filepath.Join(sets, "0123456789abcdef0123456789abcdef"), 0o700)
+	os.WriteFile(filepath.Join(sets, "stray"), []byte("x"), 0o600)
+	if holds, err := a.d.setsDirHoldsRepo(); holds || err != nil {
+		t.Fatalf("a sets folder without a repository: %v %v", holds, err)
+	}
+	if code, body := a.rawCall("POST", "/v1/recovery/init", `{}`); code != http.StatusOK {
+		t.Errorf("init with a readable sets folder = %d %s", code, body)
+	}
+	if !a.status().Recovery.Initialized {
+		t.Error("no key was made although the sets folder holds no repository")
+	}
+}
+
 // TestSetAlerts: backup_old and local_corrupt per set, no partner.
 func TestSetAlerts(t *testing.T) {
 	t.Parallel()

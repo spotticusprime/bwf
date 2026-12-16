@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/backupwithfriends/bwf/internal/household"
@@ -242,18 +243,32 @@ func (d *Daemon) ensureRepo(ctx context.Context, r *restic.Restic, repo restic.R
 
 // setsDirHoldsRepo reports whether <data>/sets holds a restic repository
 // (a sets/<id>/repo/config file): then a new household key must not be
-// made, since it could not open those repositories (§19.3.3).
-func (d *Daemon) setsDirHoldsRepo() bool {
-	ents, err := os.ReadDir(filepath.Join(d.cfg.DataDir, SetsDir))
+// made, since it could not open those repositories (§19.3.3). It answers
+// "no" only when it could look: a folder that is not there holds none,
+// but one that cannot be read (its permissions, a disk error, sets being
+// a file) is an error, and so is a set's folder or config that cannot be
+// examined. The callers then make no key either (newKeyAllowed).
+func (d *Daemon) setsDirHoldsRepo() (bool, error) {
+	dir := filepath.Join(d.cfg.DataDir, SetsDir)
+	ents, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, e := range ents {
-		if _, err := os.Stat(filepath.Join(d.cfg.DataDir, SetsDir, e.Name(), "repo", "config")); err == nil {
-			return true
+		_, err := os.Stat(filepath.Join(dir, e.Name(), "repo", "config"))
+		switch {
+		case err == nil:
+			return true, nil
+		case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+			// No repository there (or e is a file, not a set's folder).
+		default:
+			return false, err
 		}
 	}
-	return false
+	return false, nil
 }
 
 // errSetsNeedImport refuses to make a new household key over existing
@@ -261,6 +276,22 @@ func (d *Daemon) setsDirHoldsRepo() bool {
 var errSetsNeedImport = conflict("this server has no household key, but " + SetsDir +
 	"/ in its data directory holds backup repositories made with one. A new key could not open them: " +
 	"bring the old key back with `bwf recovery import` (the 42 words of the recovery sheet) instead.")
+
+// newKeyAllowed is the check before a new household key is made, with
+// setsDirHoldsRepo's answer: nil only when the sets folder was looked at
+// and holds no repository.
+func newKeyAllowed(holdsRepo bool, err error) error {
+	switch {
+	case err != nil:
+		return conflict("this server has no household key, and it could not check whether " + SetsDir +
+			"/ in its data directory holds backup repositories made with one (" + err.Error() + "). " +
+			"A new key could not open such repositories, so none is made: make the folder readable for bwfd, " +
+			"or bring the old key back with `bwf recovery import` (the 42 words of the recovery sheet).")
+	case holdsRepo:
+		return errSetsNeedImport
+	}
+	return nil
+}
 
 // repoStats counts the snapshots of a local repository and its size on
 // disk, without restic.

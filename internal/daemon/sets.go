@@ -228,7 +228,7 @@ func (d *Daemon) handleCreateSet(_ http.ResponseWriter, r *http.Request) (any, e
 		return nil, err
 	}
 	caps := d.friendCaps()
-	holdsRepo := d.setsDirHoldsRepo()
+	holdsRepo, repoErr := d.setsDirHoldsRepo()
 	now := d.now().UTC()
 	m := rand.IntN(defaultSetHours * 60)
 	b := state.BackupSet{
@@ -254,8 +254,8 @@ func (d *Daemon) handleCreateSet(_ http.ResponseWriter, r *http.Request) (any, e
 			return err
 		}
 		if s.Recovery.HouseholdKey.IsZero() {
-			if holdsRepo {
-				return errSetsNeedImport
+			if err := newKeyAllowed(holdsRepo, repoErr); err != nil {
+				return err
 			}
 			s.Recovery = state.Recovery{HouseholdKey: key.Secret(), CreatedAt: now}
 			keyMade = true

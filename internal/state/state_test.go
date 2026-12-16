@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -224,6 +225,50 @@ func TestAtomicWriteFailure(t *testing.T) {
 	}
 	if st.Get().DisplayName == "changed" {
 		t.Error("memory changed")
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, tempPrefix+"*")); len(m) != 0 {
+		t.Errorf("temp files left: %v", m)
+	}
+}
+
+// TestWriteNotDurable: the new file has replaced state.json and then the
+// sync of the directory fails. The change is in effect: Update answers
+// nil, the current state is the new one (it used to stay the old one
+// while the file, and so the next start, had the new one), a later
+// Update builds on it, and the failed sync is logged.
+func TestWriteNotDurable(t *testing.T) {
+	dir := t.TempDir()
+	var logs bytes.Buffer
+	st, err := Open(dir, Options{Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterRename = func() error { return errors.New("injected") }
+	err = st.Update(func(s *State) error { s.DisplayName = "changed"; return nil })
+	afterRename = nil
+	if err != nil {
+		t.Fatalf("Update after the rename: %v", err)
+	}
+	if got := st.Get().DisplayName; got != "changed" {
+		t.Errorf("the current state has display name %q: memory is behind the file", got)
+	}
+	if !strings.Contains(logs.String(), "could not be synced") || !strings.Contains(logs.String(), "injected") {
+		t.Errorf("the failed sync was not logged:\n%s", logs.String())
+	}
+	if err := st.Update(func(s *State) error {
+		if s.DisplayName != "changed" {
+			return errors.New("the next update does not see the change")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(dir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := again.Get().DisplayName; got != "changed" {
+		t.Errorf("a new start reads display name %q", got)
 	}
 	if m, _ := filepath.Glob(filepath.Join(dir, tempPrefix+"*")); len(m) != 0 {
 		t.Errorf("temp files left: %v", m)

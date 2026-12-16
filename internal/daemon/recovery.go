@@ -87,14 +87,14 @@ func (d *Daemon) handleRecoveryInit(_ http.ResponseWriter, r *http.Request) (any
 	if err != nil {
 		return nil, err
 	}
-	holdsRepo := d.setsDirHoldsRepo()
+	holdsRepo, repoErr := d.setsDirHoldsRepo()
 	now := d.now().UTC()
 	err = d.store.Update(func(s *state.State) error {
 		if !s.Recovery.HouseholdKey.IsZero() {
 			return conflict("this server already has a household key; it is never replaced (that would orphan every backup set)")
 		}
-		if holdsRepo {
-			return errSetsNeedImport
+		if err := newKeyAllowed(holdsRepo, repoErr); err != nil {
+			return err
 		}
 		s.Recovery = state.Recovery{HouseholdKey: key.Secret(), CreatedAt: now}
 		return nil

@@ -1558,8 +1558,14 @@ func (s *Store) Get() *State
 // Update calls fn with a deep copy, under the store mutex. If fn returns an
 // error, nothing changes. Otherwise the copy is validated and written
 // atomically, and only then does it become the current state. If writing
-// fails, the in-memory state is unchanged too. fn must not block on the
-// network: do I/O before or after Update, not inside it.
+// fails, the in-memory state is unchanged too. An error always means that
+// neither state.json nor the current state changed: once the new file
+// has replaced state.json the change is in effect, and a failure to sync
+// the data directory afterwards is logged (Warn, "... could not be
+// synced: the change is in effect and might not survive a power cut")
+// and not returned, so that the current state never falls behind the
+// file. fn must not block on the network: do I/O before or after Update,
+// not inside it.
 func (s *Store) Update(fn func(*State) error) error
 func (s *Store) Path() string
 ```
@@ -5540,9 +5546,14 @@ type SetRun struct {
   names the label and the last error. `repository` is the set id, no
   partner (`partner_id` ""). Deleting a set queues the "cleared" notices
   of its active alerts in the same state write.
-- Creating a household key (first set, `POST /v1/recovery/init`) is
-  refused with `409` while `<data>/sets/<id>/repo/config` exists for any
-  id: the message points to `bwf recovery import`.
+- Creating a household key (first set, `POST /v1/recovery/init`, a
+  client's enrolment) is refused with `409` while
+  `<data>/sets/<id>/repo/config` exists for any id: the message points
+  to `bwf recovery import`. It is refused as well, with the system's
+  error in the message, when bwfd cannot tell: `<data>/sets` exists and
+  cannot be listed, or a `repo/config` in it cannot be examined (any
+  error but "does not exist"). Only a folder that was looked at and
+  holds no repository allows a new key.
 
 ### 19.10 Mirror engine [S2]
 

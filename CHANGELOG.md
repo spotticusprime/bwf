@@ -12,6 +12,14 @@ minor version may change things that a patch version would not).
   repository's address, so the GitHub container registry links them to it.
 
 ### Fixed
+- A server whose `sets` folder could not be read (its permissions, a disk
+  error) took it for empty and could make a new household key, which
+  cannot open the backup repositories in that folder. It now makes no
+  key unless it could look and found no repository, and says why.
+- If a settings change reached the disk but the folder could not be
+  synced afterwards, the running server kept the old settings and
+  answered "failed", while the file, and so the next start, had the new
+  ones. The change now counts as made, and the failed sync is logged.
 - The `.deb` packages are reproducible again: their `Installed-Size` came
   from the build machine's filesystem blocks, so a rebuild elsewhere
   differed in that field (the files inside were always identical).
