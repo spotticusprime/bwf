@@ -12,6 +12,10 @@ minor version may change things that a patch version would not).
   repository's address, so the GitHub container registry links them to it.
 
 ### Fixed
+- A client's backup now fails, with the reason, when one of its folders
+  has become a symbolic link, as a server's own backup does. Before, the
+  run counted as a success and the snapshot held the link and none of
+  the files behind it.
 - The `.deb` packages are reproducible again: their `Installed-Size` came
   from the build machine's filesystem blocks, so a rebuild elsewhere
   differed in that field (the files inside were always identical).

@@ -14678,7 +14678,13 @@ its next connection and before each run (its snapshots carry the new
    written): `warning`; any other: `failed`. The summary line gives
    `snapshot_id`, `files_new`, `files_changed`, `data_added`. Missing
    sources and unreadable files as §19.9.1 (`warning`,
-   `missing_sources`).
+   `missing_sources`). *(After 0.1.0:)* the device looks at its sources
+   itself before step 1, as the box does for its own sets (§19.9.1,
+   `checkSourcesNow`): one that has become a symbolic link fails the
+   run with §19.9.1's message and no session is opened (restic would
+   save the link and none of the files behind it, exit 0); one that is
+   missing is reported in `missing_sources` also when restic does not
+   name it.
 5. `POST .../end` with the result; close the forwarder; record the run
    in the device's own `history` (§24.14) and `run`.
 

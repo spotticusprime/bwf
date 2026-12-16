@@ -1556,6 +1556,14 @@ func (d *Daemon) deviceBackupOnce(ctx context.Context, kind string) (deviceRunRe
 	if err != nil {
 		return fail(fmt.Errorf("restic is not available: %w", err))
 	}
+	// As a server's own backup does (backupSet): a folder that became a
+	// symbolic link fails the run (restic would save the link and none of
+	// the files behind it, and the run would count as a success); one
+	// that is gone is reported with the run.
+	missing, err := checkSourcesNow(cfg.Sources)
+	if err != nil {
+		return fail(err)
+	}
 	if err := d.writeDataMarker(); err != nil {
 		return fail(err)
 	}
@@ -1579,6 +1587,7 @@ func (d *Daemon) deviceBackupOnce(ctx context.Context, kind string) (deviceRunRe
 	})
 	bcancel()
 	fullStatus := <-full
+	res.Missing = mergeMissing(cfg.Sources, missing, res.Missing)
 	out := deviceRunResult{snapshot: res.SnapshotID, filesNew: res.FilesNew, filesChanged: res.FilesChanged,
 		bytesAdded: res.DataAdded, missing: res.Missing}
 	switch {
