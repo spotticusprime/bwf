@@ -8,6 +8,14 @@ minor version may change things that a patch version would not).
 ## [Unreleased]
 
 ### Changed
+- Built with Go 1.27.5 and `golang.org/x/net` 0.64.0 (0.1.0: Go 1.27.4
+  and 0.62.0). `govulncheck` matched six advisories of the Go
+  vulnerability database in 0.1.0's `bwfd` (GO-2026-7037, 7038, 7039,
+  7049, 7051 and 7052), all fixed in these versions; it reports none for
+  the new builds. Most are in code bwf does not use (multipart forms, a
+  reverse proxy); the one in the parsing of a request's media type is
+  reached by the web UI before sign-in. `golang.org/x/crypto` moves from
+  0.59.0 to 0.60.0 with it.
 - The Docker images carry `org.opencontainers.image.source`, the
   repository's address, so the GitHub container registry links them to it.
 

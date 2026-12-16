@@ -170,7 +170,7 @@ licence:
 
 | Use | Image | Tools used inside |
 |---|---|---|
-| Go builds, notices, archives | `golang:1.27.4-trixie` | Go 1.27.4 |
+| Go builds, notices, archives | `golang:1.27.5-trixie` | Go 1.27.5 |
 | the shipped image's base | `gcr.io/distroless/static-debian13:nonroot` | none (no shell) |
 | `.deb` build and lint | `debian:trixie-slim` | `dpkg-deb`, `lintian` |
 | `.rpm` build and lint, MSI | `fedora:45` | `rpmbuild`, `rpmlint`, `wixl` (msitools) |
@@ -259,7 +259,7 @@ are cross-built here as everywhere.
    both architectures, the verified restic binaries and the scripts of
    `packaging/macos`.
 2. On the Mac, with the Xcode command line tools (`xcode-select
-   --install`) and **Go 1.27.4** (the script refuses another version),
+   --install`) and **Go 1.27.5** (the script refuses another version),
    unpack that tarball and run `packaging/macos/build-pkg.sh`. It builds
    `bwf-tray` for arm64 and amd64 with cgo and joins them (`lipo`),
    makes `bwf.app` (a menu bar app with no Dock icon), signs it (below),

@@ -18401,7 +18401,7 @@ packaging/
   macos/postinstall, macos/com.backupwithfriends.bwf-tray.plist.in,
   macos/sign-and-notarize.sh, macos/uninstall.sh, macos/README.md
 scripts/release.sh                     the release script (§27.14)
-tools/go.mod                           module github.com/backupwithfriends/bwf/tools (go 1.27.4, no require lines)
+tools/go.mod                           module github.com/backupwithfriends/bwf/tools (go 1.27.5, no require lines)
 tools/cmd/bwf-licenses/                THIRD_PARTY_LICENSES.txt generator (§27.13.3)
 tools/cmd/bwf-archive/                 deterministic tar.gz and zip writer (§27.9)
 test/packaging/                        file checks in the normal gate (§27.15.2)
@@ -19173,7 +19173,7 @@ systemd unit).
 #### 27.11.1 What `packaging/macos/build-pkg.sh` does
 
 Input: the `macos-inputs` tarball (§27.2) unpacked, a Mac with Xcode
-command line tools and Go 1.27.4 (the script checks `go version` and
+command line tools and Go 1.27.5 (the script checks `go version` and
 refuses another). Steps, each commented in the script:
 
 1. Build `bwf-tray` for arm64 and amd64 with `CGO_ENABLED=1` and the
@@ -19426,7 +19426,7 @@ Computed by `scripts/release.sh` from git (no `VERSION` file):
 
 #### 27.13.4 The `tools/` module
 
-- `tools/go.mod`: `module github.com/backupwithfriends/bwf/tools`, `go 1.27.4`, no
+- `tools/go.mod`: `module github.com/backupwithfriends/bwf/tools`, `go 1.27.5`, no
   `require`. Standard library only (a test in `test/packaging` reads
   `tools/go.mod` and fails on any `require`). Never imported by product
   code (a nested module cannot be, and `go list -deps` of every command
@@ -19470,7 +19470,7 @@ STEP: source binaries archives images deb rpm msi macos checksums
 
 | Use | Image (pinned by multi-arch index digest) | Tools inside, checked by version at run time | Licence | Why |
 |---|---|---|---|---|
-| Go builds, licences, archives | `docker.io/library/golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28` | Go 1.27.4 (no `GOEXPERIMENT`, `GOTOOLCHAIN=local`) | Go: BSD-3-Clause (image: Debian packages, build only) | the project's Go version, the same for everyone |
+| Go builds, licences, archives | `docker.io/library/golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c` | Go 1.27.5 (no `GOEXPERIMENT`, `GOTOOLCHAIN=local`) | Go: BSD-3-Clause (image: Debian packages, build only) | the project's Go version, the same for everyone |
 | Image base (shipped) | `gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5` | none (no shell) | distroless: Apache-2.0; contents: Debian `base-files`, `netbase`, `tzdata`, `ca-certificates`, `media-types`, each with its copyright file in the image | §27.8.1 |
 | `.deb` build and lint | `docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0` | `dpkg-deb` 1.22.22, `lintian` 2.122.0+deb13u1 (installed with `apt-get install lintian=2.122.0+deb13u1`) | GPL-2.0-or-later (build only) | no `dpkg-deb` on the host |
 | `.rpm` build and lint, MSI | `registry.fedoraproject.org/fedora:45@sha256:e47224dc2e5474e008d24ee460bd85cc94ff0c1d746504b9e55fa5de5c34767b` | `rpm-build` 6.1.0-1.fc45, `rpmlint` 2.9.0-3.fc45, `systemd-rpm-macros` 262.2-1.fc45, `msitools` (wixl) 0.106.73-1.fc45 (installed by exact version-release) | rpm and rpmlint GPL-2.0-or-later; msitools LGPL-2.1-or-later AND GPL-2.0-or-later AND MS-RL (build only, nothing of it ships) | the same tool everyone gets; the host's rpmbuild would make the result depend on the host |

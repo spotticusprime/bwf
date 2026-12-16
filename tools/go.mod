@@ -2,4 +2,4 @@
 // module: standard library only, never imported by bwf itself.
 module github.com/backupwithfriends/bwf/tools
 
-go 1.27.4
+go 1.27.5
