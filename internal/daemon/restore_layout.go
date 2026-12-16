@@ -162,6 +162,9 @@ func runPlan(ctx context.Context, run restoreRun, jobID, id string, fs []restore
 // into place; after a failure or a cancel what was restored is still
 // moved into f.To.
 func restoreFolder(ctx context.Context, run restoreRun, jobID, id string, f restoreplan.Folder, i int, j *stagingJournal) ([]string, error) {
+	if err := destinationStillFree(f.To); err != nil {
+		return nil, err
+	}
 	if f.Parent == "" { // the snapshot's root itself (a backup of /)
 		return run(ctx, id, f.To, f.Includes)
 	}
@@ -219,6 +222,34 @@ func restoreFolder(ctx context.Context, run restoreRun, jobID, id string, f rest
 	}
 	os.Remove(stage) // empty now; left when the move failed
 	return w, err
+}
+
+// destinationStillFree looks at a restore destination again just before
+// restic writes into it. It was new or an empty folder when the restore
+// was planned (checkTarget), but the job may have waited since: a local
+// restore waits for the set's lock, which a backup can hold for hours, and
+// the folders of a plan are restored one after another. restic replaces
+// files that exist, so a destination that has gained anything meanwhile is
+// not restored into.
+func destinationStillFree(to string) error {
+	fi, err := os.Stat(to)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("destination %s: %w", to, err)
+	case !fi.IsDir():
+		return fmt.Errorf("destination %s exists now and is not a folder (it was not there when the restore was planned): nothing was restored there", to)
+	}
+	ents, err := os.ReadDir(to)
+	if err != nil {
+		return fmt.Errorf("destination %s: %w", to, err)
+	}
+	if len(ents) > 0 {
+		return fmt.Errorf("destination %s is no longer empty (it was when the restore was planned; it now holds %q): "+
+			"nothing was restored into it, so that no file there is replaced. Restore into a new or empty folder", to, ents[0].Name())
+	}
+	return nil
 }
 
 // moveRestored renames a restored folder into place. Moving a directory

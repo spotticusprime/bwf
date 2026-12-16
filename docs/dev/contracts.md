@@ -5913,6 +5913,19 @@ from the local copy or a friend's.
   owned by that user (Windows lets only an account with the restore
   privilege set another owner), with the saved DACLs. Either way the
   DACLs' inherited entries come back as explicit ones (protected).
+- **Checked again when it runs.** A destination is new or an empty
+  directory when the restore is planned, but a local restore then waits
+  for the set's lock (a running backup holds it), and the folders of a
+  plan are restored one after another. Just before restic writes into a
+  destination, `restoreFolder` looks at it again
+  (`destinationStillFree`): if it now holds anything, or is no longer a
+  directory, that folder fails with "destination X is no longer empty
+  (it was when the restore was planned; it now holds "NAME"): nothing
+  was restored into it, so that no file there is replaced. Restore into
+  a new or empty folder", restic does not run for it, and the plan's
+  other folders are restored (the job is `failed`, as for any folder
+  that fails). restic replaces files that exist, so without this a file
+  written there meanwhile was overwritten.
 - **Edges.** A destination that is an empty directory bwf cannot remove
   (a mount point, such as a container's `/restore`) gets the folder's
   contents (restic's `<id>:<folder>` form; the mount point keeps its own

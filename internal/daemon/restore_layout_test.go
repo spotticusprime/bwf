@@ -277,6 +277,82 @@ func TestRunPlanUnremovableDestination(t *testing.T) {
 	}
 }
 
+// TestRunPlanDestinationGainedFiles: a destination is new or empty when
+// a restore is planned (checkTarget), but a local restore then waits for
+// the set's lock, which a backup can hold for hours. A destination that
+// holds a file by the time the restore runs is not restored into: restic
+// would replace the file. (It used to fall into the branch for a folder
+// that cannot be removed, and restic wrote into it.) The other folders
+// of the plan are still restored.
+func TestRunPlanDestinationGainedFiles(t *testing.T) {
+	top := t.TempDir()
+	plan, err := restoreplan.Plan(restoreplan.Request{Paths: []string{"/home/a/Documents", "/home/a/Pictures", "/home/a/Music"}, Target: top,
+		Destinations: map[string]string{"/home/a/Music": filepath.Join(top, "elsewhere")},
+		Join:         filepath.Join, Escape: func(s string) string { return s }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan = restoreplan.Restored(plan)
+	var docs, pics, music string
+	for _, f := range plan {
+		switch f.From {
+		case "/home/a/Documents":
+			docs = f.To
+		case "/home/a/Pictures":
+			pics = f.To
+		case "/home/a/Music":
+			music = f.To
+		}
+	}
+	// While the job waits: Documents gains a file, Music (which goes
+	// through a staging folder) a folder, Pictures stays free.
+	late := filepath.Join(docs, "report.txt")
+	os.MkdirAll(docs, 0o700)
+	os.WriteFile(late, []byte("written after the plan was checked"), 0o600)
+	os.MkdirAll(filepath.Join(music, "new album"), 0o700)
+
+	f := &fakeRun{}
+	j := &stagingJournal{path: filepath.Join(t.TempDir(), "journal.json")}
+	_, err = runPlan(context.Background(), f.run, "j", "s", plan, j)
+	if err == nil {
+		t.Fatal("the restore into destinations that gained files did not fail")
+	}
+	for _, want := range []string{docs + " is no longer empty", `"report.txt"`, music + " is no longer empty", "nothing was restored into it"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error does not say %q: %v", want, err)
+		}
+	}
+	if got, _ := os.ReadFile(late); string(got) != "written after the plan was checked" {
+		t.Errorf("the late file now holds %q", got)
+	}
+	if ents, _ := os.ReadDir(docs); len(ents) != 1 {
+		t.Errorf("something was restored into %s: %v", docs, ents)
+	}
+	if ents, _ := os.ReadDir(music); len(ents) != 1 {
+		t.Errorf("something was restored into %s: %v", music, ents)
+	}
+	if len(f.calls) != 1 || !strings.Contains(f.calls[0], "Pictures") {
+		t.Errorf("restic ran for %v, want only the free destination", f.calls)
+	}
+	if _, err := os.Stat(filepath.Join(pics, "f")); err != nil {
+		t.Errorf("the free destination was not restored: %v", err)
+	}
+	if m, _ := filepath.Glob(filepath.Join(top, ".bwf-restore-*")); len(m) != 0 {
+		t.Errorf("staging folders left: %v", m)
+	}
+
+	// A destination that became a file.
+	file := filepath.Join(t.TempDir(), "Documents")
+	os.WriteFile(file, []byte("x"), 0o600)
+	one := []restoreplan.Folder{{From: "/home/a/Documents", To: file, Parent: "/home/a", Base: "Documents", Tree: "/home/a/Documents", Includes: []string{"/Documents"}}}
+	if _, err := runPlan(context.Background(), (&fakeRun{}).run, "j", "s", one, j); err == nil || !strings.Contains(err.Error(), "is not a folder") {
+		t.Errorf("a destination that became a file: %v", err)
+	}
+	if got, _ := os.ReadFile(file); string(got) != "x" {
+		t.Errorf("the file now holds %q", got)
+	}
+}
+
 // TestRunPlanSameNames: two folders with the same last part go to
 // target/<account>/<name>, each restored straight into the folder made
 // for it.

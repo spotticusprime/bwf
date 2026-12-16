@@ -12,6 +12,12 @@ minor version may change things that a patch version would not).
   repository's address, so the GitHub container registry links them to it.
 
 ### Fixed
+- A restore no longer writes into a folder that gained files after you
+  chose it. The destination was checked to be new or empty when the
+  restore was planned, but a restore of a set that is being backed up
+  waits, sometimes for hours, and a file put there meanwhile was
+  replaced by the restored one. The destination is now checked again
+  just before the restore writes into it.
 - The `.deb` packages are reproducible again: their `Installed-Size` came
   from the build machine's filesystem blocks, so a rebuild elsewhere
   differed in that field (the files inside were always identical).
