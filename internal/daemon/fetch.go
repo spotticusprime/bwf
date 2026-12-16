@@ -49,6 +49,10 @@ type fetchState struct {
 	// mergeTried is when a merge from a friend was last started per set
 	// and friend, so that a failing one is not retried at once.
 	mergeTried map[string]map[string]time.Time
+	// mergeFails counts the merges from a friend that failed in a row per
+	// set and friend: each one doubles the wait before the next automatic
+	// try (mergeWait), since a merge downloads before it can fail.
+	mergeFails map[string]map[string]int
 }
 
 // mergeIssue is one friend's merge problem for a set.
@@ -203,6 +207,21 @@ func (d *Daemon) startFetch(id, pid, kind string) (localapi.FetchJob, error) {
 		} else {
 			job.State = localapi.FetchDone
 		}
+		if kind == localapi.FetchKindMerge {
+			if d.fetches.mergeFails == nil {
+				d.fetches.mergeFails = map[string]map[string]int{}
+			}
+			switch {
+			case err == nil:
+				delete(d.fetches.mergeFails[id], pid)
+			case ctx.Err() == nil:
+				// Not a cancel or a stop: the friend's copy, or reaching it.
+				if d.fetches.mergeFails[id] == nil {
+					d.fetches.mergeFails[id] = map[string]int{}
+				}
+				d.fetches.mergeFails[id][pid]++
+			}
+		}
 		msg := job.Error
 		d.fetches.mu.Unlock()
 		if err != nil {
@@ -324,6 +343,12 @@ func (d *Daemon) runFetch(ctx context.Context, m *manager, job *localapi.FetchJo
 			"another friend, or a scrub on %s, may help): %w", name, name, err)
 	}
 	l.rw.Lock()
+	// A prune log left by an earlier repository of this set says nothing
+	// about the copy that now becomes the repository (§21.8.5).
+	if rerr := d.prunedLog(id).Remove(); rerr != nil {
+		l.rw.Unlock()
+		return fmt.Errorf("remove the old prune log: %w", rerr)
+	}
 	err = os.Rename(work, repoDir)
 	l.rw.Unlock()
 	if err != nil {
@@ -403,12 +428,21 @@ func (d *Daemon) runMerge(ctx context.Context, m *manager, job *localapi.FetchJo
 	local := d.setLocalRepo(id)
 	fc := d.fetchConfig(m, job, local, client)
 	before := snapshotNames(local)
+	// What the local retention removed stays on the friend until a round
+	// deletes it there (§21.8.5): merging it back would undo the retention.
+	pruned, err := d.prunedLog(id).Load()
+	if err != nil {
+		err = fmt.Errorf("the set's prune log could not be read: %w", err)
+		d.setIssue(id, pid, localapi.WarnMergeFailed, fmt.Sprintf("Merging %s's copy of %q failed: %v.", name, label, err))
+		return err
+	}
 	// The friend's objects go into a hard-linked clone of the local
 	// repository first; restic check runs on the clone; only then do the
 	// new objects move into the local repository (contracts §22.8.2).
 	res, err := mirror.Merge(ctx, mirror.MergeConfig{
 		Dir: local, Stage: filepath.Join(filepath.Dir(local), mergeStageDir),
 		RemoteURL: fc.RemoteURL, Client: client, Progress: fc.Progress,
+		Skip: pruned.Has,
 		Verify: func(ctx context.Context, dir string) error {
 			r := repo
 			r.URL = dir
@@ -472,8 +506,24 @@ func (d *Daemon) runMerge(ctx context.Context, m *manager, job *localapi.FetchJo
 }
 
 // mergeRetry is how long a failed automatic merge waits before it is
-// tried again.
+// tried again the first time.
 func (d *Daemon) mergeRetry() time.Duration { return max(d.timing.MirrorInterval, time.Minute) }
+
+// mergeRetryMax bounds the wait between automatic tries of a merge that
+// keeps failing.
+const mergeRetryMax = 6 * time.Hour
+
+// mergeWait is how long an automatic merge waits after its last try: the
+// retry time, doubled for every failure in a row after the first, at most
+// mergeRetryMax (a merge that fails on the friend's copy downloads that
+// copy's new objects again on every try).
+func mergeWait(retry time.Duration, fails int) time.Duration {
+	w := retry
+	for i := 1; i < fails && w < mergeRetryMax; i++ {
+		w *= 2
+	}
+	return min(w, max(retry, mergeRetryMax))
+}
 
 // autoMerge starts the merges waiting for the friend of manager m
 // (contracts §22.8.2: as soon as it is connected and its report lists
@@ -493,9 +543,10 @@ func (d *Daemon) autoMerge(m *manager) {
 		}
 		d.fetches.mu.Lock()
 		tried := d.fetches.mergeTried[b.ID][m.id]
+		fails := d.fetches.mergeFails[b.ID][m.id]
 		busy := d.fetches.runningFor(b.ID, m.id) != nil
 		d.fetches.mu.Unlock()
-		if busy || (!tried.IsZero() && time.Since(tried) < d.mergeRetry()) {
+		if busy || (!tried.IsZero() && time.Since(tried) < mergeWait(d.mergeRetry(), fails)) {
 			continue
 		}
 		if _, err := d.startFetch(b.ID, m.id, localapi.FetchKindMerge); err != nil {

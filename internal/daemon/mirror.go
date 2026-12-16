@@ -10,10 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/backupwithfriends/bwf/internal/localapi"
 	"github.com/backupwithfriends/bwf/internal/mirror"
+	"github.com/backupwithfriends/bwf/internal/prunelog"
 	"github.com/backupwithfriends/bwf/internal/state"
 	"github.com/backupwithfriends/bwf/internal/storage"
 )
@@ -70,6 +72,9 @@ type mirrorLive struct {
 	deleted       int
 	extraRemote   int
 	deleteSkipped string
+	// unknownRemote: objects there that are neither local nor removed by
+	// the local retention, as the last round counted (§21.8.5).
+	unknownRemote int
 }
 
 // mirrorOf returns the live state of set id's copy on pairing pid,
@@ -274,9 +279,12 @@ const (
 
 // skipNoPrune is the delete_skipped reason of a round that did not
 // propagate because no local prune ran since the last propagation (P5,
-// contracts §21.8.1); with objects there that are not local, the set
-// warns mirror_extra_objects (§21.7).
+// contracts §21.8.1).
 const skipNoPrune = "no prune since the last propagation"
+
+// skipPruneLog is the delete_skipped reason of a round that could not
+// read the set's prune log: it copied, and deleted nothing.
+const skipPruneLog = "the prune log could not be read"
 
 // mirrorRound runs one round of set id to the friend and records it.
 func (d *Daemon) mirrorRound(ctx context.Context, m *manager, client *http.Client, id string, ml *mirrorLive) {
@@ -330,8 +338,8 @@ func (d *Daemon) mirrorRound(ctx context.Context, m *manager, client *http.Clien
 
 	// Delete propagation and repair (contracts §21.8.1): P1 the friend
 	// holds deletes, P2 nothing is frozen there, P5 a local prune ran
-	// since the last propagation; P3 and P4 are checked by the round, P6
-	// holds here (the set is defined and goes to this friend).
+	// since the last propagation; P3, P4 and P8 are checked by the round,
+	// P6 holds here (the set is defined and goes to this friend).
 	report, _, _ := m.reportSnapshot()
 	rec, _ := b.Run.FindMirror(m.id)
 	p1 := report != nil && report.Hold != nil
@@ -361,6 +369,21 @@ func (d *Daemon) mirrorRound(ctx context.Context, m *manager, client *http.Clien
 	}
 
 	l.rw.RLock()
+	// The prune log is read under the shared lock (no retention adds to
+	// it during the round), and only when the friend lists an object that
+	// is not local: most rounds never need it. If it cannot be read,
+	// every such object counts as unknown, so the round copies and
+	// deletes nothing (P8); it then ends with an error, and what the
+	// friend holds is not judged (nobody is enrolled for a merge).
+	var (
+		prunedOnce sync.Once
+		pruned     prunelog.Set
+		perr       error
+	)
+	wasPruned := func(typ, name string) bool {
+		prunedOnce.Do(func() { pruned, perr = d.prunedLog(id).Load() })
+		return perr == nil && pruned.Has(typ, name)
+	}
 	d.runner.mu.Lock()
 	ml.state, ml.lastRoundAt = localapi.MirrorCopying, time.Now().UTC()
 	known, knownDamaged := ml.known, slices.Clone(ml.damagedNames)
@@ -376,6 +399,7 @@ func (d *Daemon) mirrorRound(ctx context.Context, m *manager, client *http.Clien
 		KnownDamaged:  knownDamaged,
 		SpotCheckData: packCheck,
 		Delete:        p1 && p2 && p5 && p7,
+		Pruned:        wasPruned,
 		AllowRepair:   p1 && p2 && p7,
 		Repair:        repair,
 		Progress: func(files int, bytes int64) {
@@ -384,7 +408,18 @@ func (d *Daemon) mirrorRound(ctx context.Context, m *manager, client *http.Clien
 			d.runner.mu.Unlock()
 		},
 	})
+	// Taken before the lock is released: a retention that starts after
+	// this round stamps its batch of the prune log later than this.
+	propagatedAt := time.Now().UTC()
 	l.rw.RUnlock()
+	if perr != nil {
+		if skipped == "" {
+			skipped = skipPruneLog
+		}
+		if err == nil {
+			err = fmt.Errorf("the set's prune log could not be read, so nothing was deleted on the friend: %w", perr)
+		}
+	}
 	if ctx.Err() != nil {
 		d.runner.mu.Lock()
 		ml.state = localapi.MirrorWaiting
@@ -415,6 +450,9 @@ func (d *Daemon) mirrorRound(ctx context.Context, m *manager, client *http.Clien
 	ml.filesBehind, ml.bytesBehind = res.FilesBehind, res.BytesBehind
 	ml.repaired += res.Repaired
 	ml.deleted, ml.extraRemote = res.Deleted, res.ExtraRemote
+	if perr == nil {
+		ml.unknownRemote = res.UnknownRemote
+	}
 	ml.deleteSkipped = skipped
 	if skipped == "" {
 		ml.deleteSkipped = res.DeleteSkipped
@@ -491,6 +529,16 @@ func (d *Daemon) mirrorRound(ctx context.Context, m *manager, client *http.Clien
 		d.event(evMirror, m.id, name, "Deleted %d objects (%s) from the copy of %q on %s after the local prune; %s holds them %s.",
 			res.Deleted, localapi.FormatQuota(uint64(res.DeletedBytes)), label, name, name, holdFor)
 	}
+	// What the friend holds and this server neither has nor removed is
+	// never deleted there (§21.8.1 P8): the copy is merged into the local
+	// repository first (§22.8.2), which P7 then waits for.
+	if perr == nil && res.UnknownRemote > 0 && d.enrolMerge(id, m.id) {
+		d.log.Warn("the friend holds objects this server did not remove; its copy is merged first",
+			"set_id", id, "partner", name, "objects", res.UnknownRemote, "snapshots", res.UnknownSnapshots)
+		d.event(evMirror, m.id, name, "%s holds %d objects of %q (%d snapshots) that this server does not have and did not remove itself: files lost here, or backups made before this server was recovered. Nothing is deleted there; they are merged into the local repository first.",
+			name, res.UnknownRemote, label, res.UnknownSnapshots)
+		d.wakeAlertCheck()
+	}
 	if damaged > prevDamaged {
 		d.log.Warn("the friend holds damaged files of a set's copy", "set_id", id, "partner", name, "files", damaged, "first", res.RemoteDamaged[0])
 		d.event(evMirror, m.id, name, "%d files of the copy of %q on %s are damaged (first: %s). The next rounds repair them unless the data there is frozen or %s's bwf cannot delete yet.",
@@ -531,7 +579,7 @@ func (d *Daemon) mirrorRound(ctx context.Context, m *manager, client *http.Clien
 		}
 		if err == nil && res.Propagated {
 			// Every delete stage finished with nothing left (§21.8.3).
-			next.LastPropagatedAt = now
+			next.LastPropagatedAt = propagatedAt
 		}
 		if newest != "" {
 			next.NewestSnapshot, next.NewestSnapshotAt = newest, newestAt
@@ -605,9 +653,31 @@ func (d *Daemon) mirrorView(b state.BackupSet, pid string) localapi.MirrorState 
 				}
 				v.RemoteUsedBytes = ml.remoteUsed
 				v.DeletedFiles, v.ExtraRemote, v.DeleteSkipped = ml.deleted, ml.extraRemote, ml.deleteSkipped
+				v.UnknownRemote = ml.unknownRemote
 			}
 		}
 		d.runner.mu.Unlock()
 	}
 	return v
+}
+
+// enrolMerge adds pairing pid to set id's merge_pending (contracts
+// §22.8.2) and reports whether it did: the friend holds objects of the
+// set that this server neither has nor removed.
+func (d *Daemon) enrolMerge(id, pid string) bool {
+	added := false
+	err := d.store.Update(func(s *state.State) error {
+		sb, ok := s.BackupSet(id)
+		if !ok || sb.FetchNeeded || slices.Contains(sb.MergePending, pid) || !s.GoesTo(sb, pid) {
+			return errNoChange
+		}
+		sb.MergePending = append(sb.MergePending, pid)
+		added = true
+		return nil
+	})
+	if err != nil && !errors.Is(err, errNoChange) {
+		d.log.Warn("enrolling a friend's copy for a merge failed", "set_id", id, "err", err)
+		return false
+	}
+	return added
 }

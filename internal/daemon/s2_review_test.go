@@ -598,14 +598,23 @@ func TestS2RealResticReview(t *testing.T) {
 	mirrored(family.ID, 2)
 	key, _ := householdKey(a.d.store.Get())
 	pw, _ := household.SetPassword(key, family.ID)
+	// The forget stands in for the retention, so it is recorded as the
+	// retention records what it removes (contracts §21.8.5): Bob's copy
+	// then holds a snapshot that this server removed, and is not merged
+	// back as one it lost. (run.last_prune_at is not set, so no round
+	// deletes it on Bob either.)
 	l := a.d.live(family.ID)
 	l.op.Lock()
 	l.rw.Lock()
+	listed, lerr := a.d.listForRetention(family.ID)
 	ferr := forgetOne(bin, a.d.setLocalRepo(family.ID), pw, firstSnap, t.TempDir())
+	if lerr == nil {
+		a.d.recordPruned(family.ID, "Family", listed)
+	}
 	l.rw.Unlock()
 	l.op.Unlock()
-	if ferr != nil {
-		t.Fatal(ferr)
+	if ferr != nil || lerr != nil {
+		t.Fatal(ferr, lerr)
 	}
 	// Nothing is written on the friend, not even a lock: with the copy's
 	// locks/ not writable, the restore still works.

@@ -235,14 +235,25 @@ func (d *Daemon) deviceRetention(ctx context.Context, r *restic.Restic, set stat
 	}
 	_, forget := retention.Plan(in, retention.Policy{Daily: set.Retention.KeepDaily, Weekly: set.Retention.KeepWeekly,
 		Monthly: set.Retention.KeepMonthly, Yearly: set.Retention.KeepYearly}, time.Local)
-	// Step 6.
+	// Step 6. What it removes is recorded (contracts §21.8.5): a friend's
+	// copy loses only that.
 	if len(forget) > 0 {
-		if err := r.Forget(ctx, repo, forget); err != nil {
+		before, err := d.listForRetention(set.ID)
+		if err != nil {
+			d.log.Warn("client set retention skipped: listing the local repository failed", "set_id", set.ID, "err", err)
+			d.event(evDevices, "", set.Label, "Applying the retention of %s failed: %s", set.Label, err)
+			return
+		}
+		err = r.Forget(ctx, repo, forget)
+		if err != nil {
+			d.recordPruned(set.ID, set.Label, before)
 			d.log.Warn("restic forget failed on a client set", "set_id", set.ID, "err", err)
 			d.event(evDevices, "", set.Label, "Applying the retention of %s failed: %s", set.Label, err)
 			return
 		}
-		if err := r.Prune(ctx, repo); err != nil {
+		err = r.Prune(ctx, repo)
+		d.recordPruned(set.ID, set.Label, before)
+		if err != nil {
 			d.log.Warn("restic prune failed on a client set", "set_id", set.ID, "err", err)
 			d.event(evDevices, "", set.Label, "Applying the retention of %s failed: %s", set.Label, err)
 			return

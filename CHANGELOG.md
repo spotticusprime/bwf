@@ -12,6 +12,18 @@ minor version may change things that a patch version would not).
   repository's address, so the GitHub container registry links them to it.
 
 ### Fixed
+- **A file lost on your server is no longer deleted on your friends'
+  servers.** After each daily retention, a server deleted on its friends
+  every file they held that it no longer had, also when the retention
+  had removed nothing: a file that a disk fault had taken from the local
+  repository left the friend's copy as well (into the friend's delete
+  hold, 30 days by default), and so did backups that only one friend
+  still held after the server was recovered from another friend's older
+  copy. A server now records what its own retention removes and deletes
+  only that. Whatever else a friend holds is brought home instead, and
+  until it is, nothing is deleted on that friend. (A `restic forget` or
+  `prune` run by hand on a server's repository is not its retention:
+  what it removed comes back from the friends.)
 - The `.deb` packages are reproducible again: their `Installed-Size` came
   from the build machine's filesystem blocks, so a rebuild elsewhere
   differed in that field (the files inside were always identical).

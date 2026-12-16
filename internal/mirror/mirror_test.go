@@ -116,6 +116,38 @@ type box struct {
 	r    *restic.Restic
 	repo restic.Repo
 	src  string
+	// pruned is what retention recorded: the daemon's prune log.
+	pruned map[string]struct{}
+}
+
+// retention runs fn (a forget, a prune, a key removal) and records what
+// it removed from the local repository, as the daemon does around its
+// retention (contracts §21.8.5).
+func (b *box) retention(fn func()) {
+	b.t.Helper()
+	before, err := LocalObjects(b.repo.URL)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	fn()
+	after, err := LocalObjects(b.repo.URL)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	if b.pruned == nil {
+		b.pruned = map[string]struct{}{}
+	}
+	for n := range before {
+		if _, ok := after[n]; !ok {
+			b.pruned[n] = struct{}{}
+		}
+	}
+}
+
+// wasPruned is Config.Pruned for this box.
+func (b *box) wasPruned(typ, name string) bool {
+	_, ok := b.pruned[typ+"/"+name]
+	return ok
 }
 
 func newBox(t *testing.T) *box {

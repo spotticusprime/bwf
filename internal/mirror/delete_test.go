@@ -84,10 +84,12 @@ func prunedCopy(t *testing.T) (*box, *friend) {
 	}
 	// Locally: the older snapshot forgotten and pruned (snapshots, index
 	// and data go), and the added key removed.
-	if err := b.r.ForgetPrune(context.Background(), b.repo, restic.Retention{KeepDaily: 1}); err != nil {
-		t.Fatal(err)
-	}
-	resticCmd(t, b.repo.URL, "key", "remove", added)
+	b.retention(func() {
+		if err := b.r.ForgetPrune(context.Background(), b.repo, restic.Retention{KeepDaily: 1}); err != nil {
+			t.Fatal(err)
+		}
+		resticCmd(t, b.repo.URL, "key", "remove", added)
+	})
 	local, remote := objectsByType(b.repo.URL), objectsByType(f.dir())
 	for _, typ := range deleteOrder {
 		n := 0
@@ -118,7 +120,7 @@ func TestPropagationOrderRandomStops(t *testing.T) {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		cfg := f.config(b.repo.URL)
-		cfg.Delete = true
+		cfg.Delete, cfg.Pruned = true, b.wasPruned
 		cfg.Uploads = 1 + mrand.IntN(2)
 		if mrand.IntN(3) == 0 {
 			cfg.MaxDeletes = 3
@@ -180,7 +182,7 @@ func TestPropagationOrderRandomStops(t *testing.T) {
 	// A further round deletes nothing and is propagated at once.
 	f.resetRequests()
 	cfg := f.config(b.repo.URL)
-	cfg.Delete = true
+	cfg.Delete, cfg.Pruned = true, b.wasPruned
 	res, err := Round(context.Background(), cfg)
 	if err != nil || !res.Propagated || res.Deleted != 0 || res.ExtraRemote != 0 {
 		t.Fatalf("round after propagation: %+v %v", res, err)
@@ -222,7 +224,7 @@ func TestPropagationPreconditions(t *testing.T) {
 	// Remove it on the friend too so that the round tries to read it.
 	os.Remove(filepath.Join(f.dir(), idx))
 	cfg := f.config(b.repo.URL)
-	cfg.Delete = true
+	cfg.Delete, cfg.Pruned = true, b.wasPruned
 	res, err = Round(context.Background(), cfg)
 	if err != nil || res.DeleteSkipped != "not complete" || len(res.Corrupt) != 1 {
 		t.Fatalf("with a corrupt local file: %+v %v", res, err)
@@ -415,7 +417,7 @@ func TestPropagationWaitsForRemoteDamage(t *testing.T) {
 		}
 	}
 	cfg := f.config(b.repo.URL)
-	cfg.Delete = true
+	cfg.Delete, cfg.Pruned = true, b.wasPruned
 
 	// Another size there, repair off.
 	orig, err := os.ReadFile(filepath.Join(b.repo.URL, idx))

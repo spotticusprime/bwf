@@ -62,7 +62,12 @@
 // ran since the last propagation) and a complete copy stage (nothing
 // behind, nothing corrupt or vanished here, at least one local snapshot),
 // the round then deletes on the friend what it holds and the local
-// repository does not: snapshots/, then index/, then data/, then keys/. A
+// retention removed (Config.Pruned): snapshots/, then index/, then data/,
+// then keys/. An object the friend holds that is neither local nor pruned
+// is never deleted: the local repository lost it, or never had it, and
+// the friend's copy may be the only one. While the friend holds any such
+// object the round deletes nothing at all (P8), because a pack the local
+// prune removed may still be needed by a snapshot only the friend has. A
 // stage starts only when every delete of the earlier one answered 200 and
 // that type has nothing left, so the friend's copy is a valid restic
 // repository after every single delete. config and locks/ are never
@@ -249,8 +254,14 @@ type Config struct {
 	SpotCheckData bool
 	// Delete: propagate local deletes to the friend after the copy stages
 	// (contracts §21.8). The caller checked P1, P2, P5 and P6; the round
-	// checks P3 and P4 itself.
+	// checks P3, P4 and P8 itself.
 	Delete bool
+	// Pruned reports whether the local repository's own retention removed
+	// an object (the daemon's prune log, §21.8.5). Only such objects are
+	// ever deleted on the friend: one the friend holds that is neither
+	// local nor pruned is unknown (Result.UnknownRemote) and stops the
+	// round's deletes (P8). nil: nothing was pruned, so nothing is deleted.
+	Pruned func(typ, name string) bool
 	// AllowRepair: objects the friend holds damaged are deleted there and
 	// uploaded again (§21.8.4); the caller checked P1 and P2. Without it
 	// they are only reported.
@@ -322,8 +333,15 @@ type Result struct {
 	// ExtraRemote counts the objects the friend holds and the local
 	// repository does not (counted in every round, deletes or not).
 	ExtraRemote int
+	// UnknownRemote counts those of them that the local retention did
+	// not remove (Config.Pruned), and UnknownSnapshots the snapshots
+	// among them: lost here, or never here. They are never deleted
+	// (§21.8.1 P8); the daemon merges them into the local repository.
+	UnknownRemote    int
+	UnknownSnapshots int
 	// DeleteSkipped says why no delete was sent although Config.Delete
-	// was set ("not complete", "no local snapshot"); "" otherwise.
+	// was set ("not complete", "no local snapshot", SkipUnknown); ""
+	// otherwise.
 	DeleteSkipped string
 	// Propagated: the four delete stages finished with nothing left.
 	Propagated bool
@@ -365,8 +383,9 @@ type round struct {
 	local  map[string][]object // by type
 	config []byte
 	remote map[string]map[string]int64 // type -> name -> size (local names only)
-	// extra are the friend's objects that are not local, by type (at most
-	// MaxDeletes per type); extraMore marks a type that had more.
+	// extra are the friend's objects that are not local and that the
+	// local retention removed (Config.Pruned), by type (at most MaxDeletes
+	// per type); extraMore marks a type that had more.
 	extra     map[string]map[string]int64
 	extraMore map[string]bool
 	repairs   int // repairs started in this round
@@ -395,12 +414,17 @@ func (m *round) run(ctx context.Context) error {
 		for _, o := range m.local[typ] {
 			local[o.name] = true
 		}
-		l, err := listRemote(ctx, m.cfg.Client, m.cfg.RemoteURL, m.cfg.Timeouts.List, typ, local, m.cfg.MaxDeletes)
+		pruned := func(name string) bool { return m.cfg.Pruned != nil && m.cfg.Pruned(typ, name) }
+		l, err := listRemote(ctx, m.cfg.Client, m.cfg.RemoteURL, m.cfg.Timeouts.List, typ, local, pruned, m.cfg.MaxDeletes)
 		if err != nil {
 			return err
 		}
-		m.remote[typ], m.extra[typ], m.extraMore[typ] = l.kept, l.extra, l.extraTotal > len(l.extra)
+		m.remote[typ], m.extra[typ], m.extraMore[typ] = l.kept, l.extra, l.wantedTotal > len(l.extra)
 		m.res.ExtraRemote += l.extraTotal
+		m.res.UnknownRemote += l.extraTotal - l.wantedTotal
+		if typ == "snapshots" {
+			m.res.UnknownSnapshots += l.extraTotal - l.wantedTotal
+		}
 	}
 	// Objects the friend's scrub reported corrupt: read back first.
 	reported, err := m.checkReported(ctx)
@@ -539,6 +563,25 @@ func (m *round) listLocal() error {
 	return nil
 }
 
+// LocalObjects lists the objects of the local repository dir as a round
+// lists them (snapshots, index, data and keys; never config or locks):
+// "<type>/<64 hex>" for each. The daemon compares two such listings, one
+// before and one after a retention, to record what the retention removed
+// (contracts §21.8.5).
+func LocalObjects(dir string) (map[string]struct{}, error) {
+	m := &round{cfg: Config{LocalDir: dir}}
+	if err := m.listLocal(); err != nil {
+		return nil, err
+	}
+	out := map[string]struct{}{}
+	for typ, objs := range m.local {
+		for _, o := range objs {
+			out[typ+"/"+o.name] = struct{}{}
+		}
+	}
+	return out, nil
+}
+
 // listDir lists the restic objects in one directory (not recursively).
 // A missing directory is empty; entries that vanish meanwhile are
 // skipped.
@@ -661,20 +704,25 @@ func (m *round) getConfig(ctx context.Context) ([]byte, int, error) {
 // friend sends; the add-only copy can hold many more objects than the
 // pruned local repository. A missing directory is an empty list.
 // remoteListing is a friend's listing of one type: the local names it
-// holds (kept, with sizes), up to maxExtra of the restic object names
-// that are not local (extra), and how many of those there were in all.
-// Anything that is not a restic object name is ignored. missing: the
-// friend answered 404 (no such repository).
+// holds (kept, with sizes), up to maxExtra of the wanted restic object
+// names that are not local (extra), how many names were not local in all
+// (extraTotal) and how many of those were wanted (wantedTotal). Anything
+// that is not a restic object name is ignored. missing: the friend
+// answered 404 (no such repository).
 type remoteListing struct {
 	kept, extra map[string]int64
 	extraTotal  int
+	wantedTotal int
 	missing     bool
 }
 
 // listRemote lists one type on the friend (rest-server v2 listing). Only
 // bounded memory is used whatever the friend sends: local names are kept
 // (there are at most as many as local files), others at most maxExtra.
-func listRemote(ctx context.Context, client *http.Client, remoteURL string, timeout time.Duration, typ string, local map[string]bool, maxExtra int) (remoteListing, error) {
+// want chooses which of the names that are not local are kept (a round
+// keeps those its own retention removed, a merge those it has to fetch);
+// nil keeps every one.
+func listRemote(ctx context.Context, client *http.Client, remoteURL string, timeout time.Duration, typ string, local map[string]bool, want func(name string) bool, maxExtra int) (remoteListing, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	out := remoteListing{kept: map[string]int64{}, extra: map[string]int64{}}
@@ -726,6 +774,10 @@ func listRemote(ctx context.Context, client *http.Client, remoteURL string, time
 				continue
 			}
 			out.extraTotal++
+			if want != nil && !want(e.Name) {
+				continue
+			}
+			out.wantedTotal++
 			if len(out.extra) < maxExtra {
 				out.extra[e.Name] = e.Size
 			}

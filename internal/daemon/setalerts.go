@@ -324,17 +324,19 @@ func (d *Daemon) setWarnings(st *state.State, b state.BackupSet, v localapi.Set)
 		}
 	}
 	// Copies only grow on friends without the delete hold (§21.7); a
-	// friend that holds objects no local prune explains is warned about.
+	// friend that holds objects the local retention did not remove is
+	// warned about (§21.8.5).
 	var grow []string
 	for _, dst := range v.Destinations {
 		if d.friendLacksHold(dst.PartnerID) {
 			grow = append(grow, dst.Partner)
 		}
-		// Keyed on the last round's own reason (not P5 re-derived here):
-		// a round that just propagated counted the objects it deleted.
-		if dst.Mirror.ExtraRemote > 0 && dst.Mirror.DeleteSkipped == skipNoPrune {
+		// Keyed on the last round's own count (a round that just
+		// propagated counted the objects it deleted as extra, not as
+		// unknown).
+		if dst.Mirror.UnknownRemote > 0 {
 			out = append(out, localapi.Warning{Code: localapi.WarnMirrorExtraObjects, Side: localapi.SideMyData, Repository: b.ID,
-				Message: fmt.Sprintf("%s holds %d objects of this set that are not in the local repository, and no local prune explains them, so nothing was deleted there. Run a check of this set.", dst.Partner, dst.Mirror.ExtraRemote)})
+				Message: fmt.Sprintf("%s holds %d objects of this set that this server does not have and that its retention did not remove (files lost here, or backups made before this server was recovered). Nothing is deleted there; they are merged into the local repository first. Run a check of this set.", dst.Partner, dst.Mirror.UnknownRemote)})
 		}
 	}
 	if len(grow) > 0 {

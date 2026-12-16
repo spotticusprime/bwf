@@ -700,14 +700,22 @@ tunnel:
   order), then uploads of what the friend lacks in the order config,
   keys, data, index, snapshots, each file hashed first, so the copy is a
   valid restic repository at every moment.
-- After a local `forget --prune`, and only then (local loss is never
-  copied), the owner deletes on the friend the objects its local
-  repository no longer has, once every upload of the round is done and
+- After a local `forget --prune`, and only then, the owner deletes on
+  the friend the objects that this retention (or an earlier one) removed
+  from its local repository, once every upload of the round is done and
   no object on the friend is left damaged: snapshots first, then index,
   then data, then keys, never config, at most 50 000 per round. The
-  copy stays a valid restic repository after every single delete. The
-  friend holds what was deleted (section 9.2). No delete is sent while
-  either side has frozen the area there.
+  owner keeps a log of what its retention removed and deletes nothing
+  else. The copy stays a valid restic repository after every single
+  delete. The friend holds what was deleted (section 9.2). No delete is
+  sent while either side has frozen the area there.
+- Local loss is never copied. An object the friend holds that the
+  owner neither has nor removed (a lost or replaced disk, an older local
+  copy put back, a server recovered from another friend's older copy)
+  stays where it is, and while the friend holds any such object the
+  owner sends it no delete at all. The owner fetches those objects from
+  the friend into a staging copy of its repository, runs `restic check`
+  on it, and only then adds them to its own repository.
 - A damaged object on the friend (found by the spot-check below, by a
   size mismatch, or named in the friend's scrub report) is deleted
   there, which moves it into the hold, and uploaded again from the

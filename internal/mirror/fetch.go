@@ -48,6 +48,11 @@ type FetchConfig struct {
 	// must equal its config byte for byte (ErrConfigDiffers otherwise),
 	// and the config is never written.
 	Merge bool
+	// Skip, if set, names objects that stay on the friend although the
+	// target lacks them: what the local retention removed and has not
+	// deleted there yet (the daemon's prune log, §21.8.5). A merge would
+	// otherwise bring back every snapshot the retention just forgot.
+	Skip func(typ, name string) bool
 	// Progress, if set, is called after each object.
 	Progress func(files, bytes int64)
 	Timeouts Timeouts
@@ -141,11 +146,15 @@ func Fetch(ctx context.Context, cfg FetchConfig) (FetchResult, error) {
 		for _, o := range r.local[typ] {
 			have[o.name] = true
 		}
-		lst, err := listRemote(ctx, cfg.Client, cfg.RemoteURL, cfg.Timeouts.List, typ, have, maxFetchNames)
+		var want func(name string) bool
+		if cfg.Skip != nil {
+			want = func(name string) bool { return !cfg.Skip(typ, name) }
+		}
+		lst, err := listRemote(ctx, cfg.Client, cfg.RemoteURL, cfg.Timeouts.List, typ, have, want, maxFetchNames)
 		if err != nil {
 			return res, err
 		}
-		if lst.extraTotal > len(lst.extra) {
+		if lst.wantedTotal > len(lst.extra) {
 			return res, fmt.Errorf("list %s: the friend lists more than %d objects", typ, maxFetchNames)
 		}
 		res.AlreadyThere += int64(len(lst.kept))
@@ -194,7 +203,10 @@ type MergeConfig struct {
 	// Verify checks the staged repository (the daemon runs restic check
 	// with the set's password on it). Required: nothing reaches Dir
 	// unless it returns nil.
-	Verify   func(ctx context.Context, dir string) error
+	Verify func(ctx context.Context, dir string) error
+	// Skip is FetchConfig.Skip: objects the local retention removed are
+	// not merged back.
+	Skip     func(typ, name string) bool
 	Progress func(files, bytes int64)
 	Timeouts Timeouts
 }
@@ -223,7 +235,7 @@ func Merge(ctx context.Context, cfg MergeConfig) (FetchResult, error) {
 	}
 	res, err := Fetch(ctx, FetchConfig{
 		Dir: cfg.Stage, RemoteURL: cfg.RemoteURL, Client: cfg.Client, Merge: true,
-		Progress: cfg.Progress, Timeouts: cfg.Timeouts,
+		Skip: cfg.Skip, Progress: cfg.Progress, Timeouts: cfg.Timeouts,
 	})
 	if err != nil || res.Files == 0 {
 		return res, err

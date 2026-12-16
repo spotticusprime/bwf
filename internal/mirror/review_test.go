@@ -262,7 +262,7 @@ func TestRoundListingKeepsOnlyLocalNames(t *testing.T) {
 	for _, o := range m.local["data"] {
 		local[o.name] = true
 	}
-	got, err := listRemote(context.Background(), m.cfg.Client, m.cfg.RemoteURL, m.cfg.Timeouts.List, "data", local, 100)
+	got, err := listRemote(context.Background(), m.cfg.Client, m.cfg.RemoteURL, m.cfg.Timeouts.List, "data", local, nil, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +276,7 @@ func TestRoundListingKeepsOnlyLocalNames(t *testing.T) {
 		w.Write([]byte(`[{"name":"` + strings.Repeat("}", 1<<20) + `","size":1}]`))
 		return true
 	})
-	if _, err := listRemote(context.Background(), m.cfg.Client, m.cfg.RemoteURL, m.cfg.Timeouts.List, "data", local, 100); !errors.Is(err, errListingEntry) {
+	if _, err := listRemote(context.Background(), m.cfg.Client, m.cfg.RemoteURL, m.cfg.Timeouts.List, "data", local, nil, 100); !errors.Is(err, errListingEntry) {
 		t.Errorf("a 1 MiB entry: %v, want %v", err, errListingEntry)
 	}
 }

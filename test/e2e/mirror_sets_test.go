@@ -4,6 +4,7 @@ package e2e
 // add-only, quota answers and local corruption.
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -112,12 +113,13 @@ func TestMirrorSetDestinations(t *testing.T) {
 }
 
 // TestMirrorAddOnly: local loss is never propagated (contracts §21.8.1
-// P5). After objects disappear from A's local repository without a
-// prune by A's own runner (here a hand-run forget --prune, so
-// run.last_prune_at is not set), B's mirror keeps every old object,
-// stays a valid repository, and A's status says the friend holds objects
-// no local prune explains (mirror_extra_objects, §21.7) instead of the
-// S2 "mirrors grow" note, which is gone for a friend with the hold.
+// P5 and P8, §21.8.5). Objects disappear from A's local repository
+// without A's own retention removing them (here a hand-run forget
+// --prune, which the prune log does not record). B's mirror keeps every
+// old object and stays a valid repository; A says the friend holds
+// objects its retention did not remove (mirror_extra_objects, §21.7),
+// and brings them home again (the merge of §22.8.2), instead of the S2
+// "mirrors grow" note, which is gone for a friend with the hold.
 // Propagation after the runner's own prune is TestPropagateDeletesToFriend.
 func TestMirrorAddOnly(t *testing.T) {
 	t.Parallel()
@@ -144,53 +146,67 @@ func TestMirrorAddOnly(t *testing.T) {
 	a.backupNow(id)
 	a.waitMirrored(id, remote, 90*time.Second)
 
-	// A's retention: restic forget --prune, as the runner does after the
-	// first backup of a day (that moment is a day away, so run it with the
-	// runner's own flags, §19.9, from the test).
+	// Not A's retention: restic forget --prune run by hand, with the
+	// runner's own flags (§19.9). bwfd did not run it, so its prune log
+	// does not name what went.
 	local := a.localRestic(t, id)
 	before := objectNames(a.localRepo(id))
+	snapsBefore := len(snapshotsJSON(t, local))
 	local.must(3*time.Minute, "forget", "--prune", "--group-by", "", "--keep-daily", "1")
 	after := objectNames(a.localRepo(id))
 	gone := missingFrom(before, after)
-	if len(gone) == 0 {
-		t.Fatalf("local prune removed nothing; the test cannot show add-only")
+	if len(gone) == 0 || len(snapshotsJSON(t, local)) >= snapsBefore {
+		t.Fatalf("the hand-run prune removed nothing; the test cannot show add-only")
 	}
 
-	// A new backup triggers the next mirror round.
+	// A new backup triggers the next mirror round, which finds on B what
+	// A lost. A says so (an event, since the warning lasts only until
+	// the merge) and brings it home.
 	addFile(t, src, "late.bin", 300_000)
 	a.backupNow(id)
+	waitFor(t, 2*time.Minute, "A to bring home what only B still held", func() string {
+		if m := missingFrom(map[string]string(namesOf(gone)), objectNames(a.localRepo(id))); len(m) > 0 {
+			return fmt.Sprintf("%d objects are still missing in the local repository\n%s", len(m), a.eventsText())
+		}
+		return ""
+	})
 	a.waitMirrored(id, remote, 90*time.Second)
-	// Give the round time to (wrongly) delete.
+	// Give a round time to (wrongly) delete.
 	time.Sleep(3 * time.Second)
 	now := objectNames(remote)
 	if m := missingFrom(old, now); len(m) > 0 {
 		t.Errorf("the mirror lost %d objects it had before the prune: %v", len(m), m)
 	}
 	if m := missingFrom(map[string]string(namesOf(gone)), now); len(m) > 0 {
-		t.Errorf("objects pruned locally disappeared from the mirror: %v", m)
+		t.Errorf("objects that disappeared locally disappeared from the mirror: %v", m)
+	}
+	if held := heldNames(areaOf(b, a.name), id); len(held) != 0 {
+		t.Errorf("objects of the set went to the friend's hold: %v", held)
 	}
 	mirror := a.setRestic(t, b.name, id)
 	mirror.must(3*time.Minute, "check")
-	// The mirror still lists the snapshots the local retention forgot.
-	if nm, nl := len(snapshotsJSON(t, mirror)), len(snapshotsJSON(t, local)); nm <= nl {
-		t.Errorf("mirror has %d snapshots, local %d: the forgotten snapshot should remain on the mirror", nm, nl)
+	local.must(3*time.Minute, "check")
+	// The snapshot the hand-run prune forgot is back, here and there.
+	if nm, nl := len(snapshotsJSON(t, mirror)), len(snapshotsJSON(t, local)); nm != nl || nl <= snapsBefore-1 {
+		t.Errorf("mirror has %d snapshots, local %d (before the hand-run prune %d): the forgotten snapshot should be in both", nm, nl, snapsBefore)
 	}
-	if int(dirSize(t, remote)) <= int(dirSize(t, a.localRepo(id))) {
-		t.Errorf("the mirror (%d bytes) is not larger than the pruned local repository (%d)", dirSize(t, remote), dirSize(t, a.localRepo(id)))
+	ev := a.eventsText()
+	if !strings.Contains(ev, b.name+" holds") || !strings.Contains(ev, "this server does not have and did not remove itself") {
+		t.Errorf("no event says that %s held objects A did not remove:\n%s", b.name, ev)
 	}
-	// A's status says so: the mirror_extra_objects warning of the set
-	// (Set.Warnings, contracts §21.7), naming the friend; and no
-	// mirrors_grow note, since B holds deletes (§21.7 set warnings).
-	waitFor(t, 30*time.Second, "the mirror_extra_objects warning", func() string {
+	if strings.Contains(ev, "Deleted") {
+		t.Errorf("A deleted on the friend:\n%s", ev)
+	}
+	// Once merged, nothing is left to warn about; and no mirrors_grow
+	// note, since B holds deletes (§21.7 set warnings).
+	waitFor(t, 60*time.Second, "the set's warnings to clear", func() string {
 		set := a.getSet(id)
-		if g := warningOf(set, "mirrors_grow"); g != nil {
-			return "mirrors_grow shown for a friend with the hold:\n" + a.apiGetText("/v1/sets/"+id)
+		for _, code := range []string{"mirrors_grow", "mirror_extra_objects", "merge_pending", "merge_failed"} {
+			if warningOf(set, code) != nil {
+				return code + " is shown:\n" + a.apiGetText("/v1/sets/"+id)
+			}
 		}
-		w := warningOf(set, "mirror_extra_objects")
-		if msg, _ := w["message"].(string); w != nil && strings.Contains(msg, b.name) && anyContains(msg, `not in the local repository`) {
-			return ""
-		}
-		return "the set has no mirror_extra_objects warning naming " + b.name + ":\n" + a.apiGetText("/v1/sets/"+id)
+		return ""
 	})
 }
 

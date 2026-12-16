@@ -8699,8 +8699,10 @@ destinations whose friend has no `hold` *(integration: a report without
 `hold_unsupported`)*; the set page note "copies only
 grow" goes with it (§21.11). New `mirror_extra_objects` (per set, with
 the friend's name): the friend holds objects that are not in the local
-repository and no local prune explains them, so nothing was deleted
-there (§21.8.1 P5); "run a check of this set".
+repository and that the local retention did not remove
+(`unknown_remote > 0`, §21.8.5), so nothing is deleted there (§21.8.1
+P8) and the copy is merged first (§22.8.2); "run a check of this
+set".
 
 ### 21.8 Mirror: delete propagation and repair
 
@@ -8724,21 +8726,35 @@ there (§21.8.1 P5); "run a check of this set".
 - **P5** A successful local `forget --prune` ended after the last
   completed propagation to this friend: `run.last_prune_at >
   mirrors[friend].last_propagated_at` (a zero `last_propagated_at`
-  counts as before any prune). **Local loss is never propagated:**
-  objects missing locally with no prune since (a lost disk, a hand
-  deletion, a restore of an older local copy) are counted as
-  `extra_remote`, deleted nowhere, and shown as the
-  `mirror_extra_objects` warning.
+  counts as before any prune). P5 only says when a round tries; what a
+  round may delete is §21.8.5. (`last_prune_at` is also set by a
+  retention that forgot nothing, which restic ends without running
+  prune and without an error even when a pack is missing; so P5 alone
+  never told a prune from a loss.)
 - **P6** The set is defined here and still goes to that friend (a set
   being purged uses §21.6.2 instead).
 - **P7** (M7, §22.8.2) The friend is not in the set's `merge_pending`:
   an adopted set's copy on that friend is merged first. Otherwise
   `delete_skipped` is "its copy is not merged yet" (repairs are not sent
   either).
+- **P8** (§21.8.5) The friend lists no object of the set that is
+  neither in the local repository nor in the set's prune log
+  (`UnknownRemote == 0`, checked by the round). Otherwise
+  `delete_skipped` is "the friend holds objects this server did not
+  remove", **no delete at all is sent** in that round, and the daemon
+  puts the friend in the set's `merge_pending` (§22.8.2), so P7 keeps
+  deletes off until its copy is merged. **Local loss is never
+  propagated:** an object missing locally that the retention did not
+  remove (a lost disk, a hand deletion, a restore of an older local
+  copy, a server recovered from another friend's older copy) is counted
+  as `extra_remote` and `unknown_remote`, deleted nowhere, shown as the
+  `mirror_extra_objects` warning, and brought home by the merge.
 
-When P1..P7 hold, the deletion set is `remote ∖ local` per type, taken
-from this round's listings (local listings under the set's shared lock,
-after the prune that held the exclusive lock, §19.10).
+When P1..P8 hold, the deletion set is `(remote ∖ local) ∩ pruned` per
+type: `remote` and `local` from this round's listings (local listings
+under the set's shared lock, after the prune that held the exclusive
+lock, §19.10), `pruned` the set's prune log read under the same lock
+(§21.8.5).
 
 #### 21.8.2 Order, bound, and what is never deleted
 
@@ -8767,7 +8783,10 @@ timeout (2 min, `mirror.Timeouts`). At most `DefaultUploads` (2)
 requests at once.
 
 **Invariant:** let L be the local repository (valid) and R the friend's
-copy when the delete stages start; by P3, R ⊇ L. During stage 1 every
+copy when the delete stages start; by P3, R ⊇ L, and by P8 everything
+in R ∖ L is in the deletion set (nothing unknown is left beside it, so
+no snapshot or index that only the friend holds can name a pack being
+deleted). During stage 1 every
 remaining snapshot is in L, or an old one whose index files and packs
 are all still there; during stage 2 every remaining snapshot is in L
 and L's index files (present) name only L's packs (present); old index
@@ -8801,12 +8820,20 @@ exist there at all. `mirror.Result` gains `Deleted`,
 `DeleteSkipped string` (why no delete was sent: "frozen", "not complete",
 "no prune since the last propagation", ...), `Propagated bool` (the
 delete stages finished with nothing left), and `Repaired` now also counts
-§21.8.4. New `mirror.PurgeRound(ctx, PurgeConfig) (PurgeResult, error)`
+§21.8.4. *(§21.8.5:)* `mirror.Config` gains `Pruned func(typ, name
+string) bool` (nil: nothing was pruned, so nothing is deleted) and
+`mirror.Result` gains `UnknownRemote` and `UnknownSnapshots` (the
+objects, and the snapshots among them, that the friend holds and that
+are neither local nor pruned; counted in every round);
+`mirror.SkipUnknown` is P8's `DeleteSkipped`. `mirror.FetchConfig` and
+`mirror.MergeConfig` gain `Skip func(typ, name string) bool`. New `mirror.PurgeRound(ctx, PurgeConfig) (PurgeResult, error)`
 for §21.6.2 (remote URL, client, timeouts, max deletes, `afterDelete`).
 
-Per destination: `run.mirrors[].last_propagated_at` (persisted, v5);
-`MirrorState` gains `deleted_files` (last round), `extra_remote`,
-`delete_skipped`, `last_propagated_at`. Events `mirror` for a round
+Per destination: `run.mirrors[].last_propagated_at` (persisted, v5;
+*(§21.8.5)* taken just before the round releases the set's shared
+lock); `MirrorState` gains `deleted_files` (last round), `extra_remote`,
+`delete_skipped`, `last_propagated_at` and *(§21.8.5)* `unknown_remote`
+(`omitempty`; last round). Events `mirror` for a round
 that deleted something ("Deleted 37 objects (210 MB) from the copy on
 Bob's box after the local prune; Bob's box holds them for 30 days.").
 
@@ -8843,6 +8870,103 @@ clears**. When the list empties while `corrupt_files` is still above 0
 the next scrub loop passes it again and lists the rest. Scrub keeps up to
 `state.MaxScrubCorruptObjects` (64) names per repository; the report
 shows the first 16.
+
+#### 21.8.5 The prune log: what the retention removed
+
+*(Added after 0.1.0. Before it the deletion set was `remote ∖ local`
+whenever P5 held, so one retention, even one that forgot nothing, sent
+every object lost locally since the last propagation to the friend's
+hold, and a server recovered from one friend's older copy sent a later
+added friend's newer snapshots there.)*
+
+**Rule.** A friend's copy loses an object only if this box's own
+retention removed that object from the local repository. Everything else
+the friend holds beyond the local repository is unknown: lost here, or
+never here. It is never deleted (P8) and is merged into the local
+repository (§22.8.2).
+
+**The log.** `<data>/sets/<set_id>/pruned.log`, mode `0600`, beside
+`repo/` (`internal/prunelog`). Text, one line each: the first line
+`bwf-pruned 1`; `@<RFC 3339 time, UTC, nanoseconds>` starts a batch (one
+retention, the time it ended, real clock); `<type>/<64 hex>` names one
+object the retention removed (`snapshots`, `index`, `data`, `keys`). A
+line that is none of these is skipped when reading (the end of a file
+cut by a crash): every complete line is true by itself. `Append` writes
+one batch and syncs the file (and the directory when it creates it);
+`Compact(t)` drops the batches that ended before `t` by rewriting the
+file (temporary file, sync, rename); `Load` returns the set of names.
+
+**Writing.** Both retentions (the box sets' `forget --prune`, §19.9, and
+the client sets' forget and prune, §24.10 step 6) list the local
+repository as a round lists it (`mirror.LocalObjects`) just before
+restic runs and again when it has returned, both under the set's
+exclusive lock, and append `before ∖ after`. That is done whatever
+restic answered and also while bwfd stops: what a forget or a prune
+removed before it failed is removed all the same. If the first listing
+fails the retention does not run. If the second listing or the append
+fails, a warning is logged and nothing is recorded: the removed objects
+are then unknown on the friends, come home with the next merge and are
+removed again by a later retention. Nothing else removes objects from a
+local repository (clients are append-only, §24.7.2).
+
+**Reading.** A round reads the log under the set's shared lock (no
+retention can add to it during the round), the first time the friend
+lists an object that is not local, and answers `Config.Pruned` from it.
+If the log cannot be read, every such object counts as unknown: the
+round copies, sends no delete (P8), enrols nobody, and ends with an
+error (`delete_skipped` "the prune log could not be read"). A merge (§22.8.2) reads it under the
+exclusive lock and skips the names in it (`MergeConfig.Skip`), so it
+does not bring back what the retention removed and a round has not
+deleted there yet; a merge that cannot read it fails (`merge_failed`).
+
+**Enrolling.** When a round counted `UnknownRemote > 0`, the daemon adds
+the friend to the set's `merge_pending` (unless it is there, the set
+needs a fetch, or it no longer goes to that friend), with the event
+`mirror`: "Carol holds 4 objects of "Photos" (1 snapshots) that this
+server does not have and did not remove itself: files lost here, or
+backups made before this server was recovered. Nothing is deleted
+there; they are merged into the local repository first." The merge then
+runs as §22.8.2 says, with no click. An automatic merge that fails is
+tried again after `mergeRetry`, doubled for every failure in a row, at
+most 6 hours (it downloads before it can fail).
+
+**Compacting.** After each append: let `t` be the oldest
+`last_propagated_at` of the friends the set goes to (the batch's own
+time when it goes to none); if `t` is not zero, `Compact(t)`. A round
+that set `last_propagated_at` held the shared lock and read the log, so
+it had deleted every object of every batch written before it. A friend
+that has never finished a propagation keeps the whole log (about 70
+bytes per removed object). Dropping a batch too early would not lose
+data: its objects would be unknown on a friend that still listed them,
+and merged back.
+
+**A first fetch** (§22.8.1) removes the log before the fetched copy
+becomes the repository: a log left by an earlier repository of the set
+says nothing about it.
+
+**A hand-run `forget` or `prune`** on a local repository is not this
+box's retention: what it removed is merged back from the friends.
+
+**Known limit.** If an object that only the friend holds is damaged
+there, the merge fails (`merge_failed`, "… has N damaged objects …") and
+is tried again; until it succeeds nothing is deleted on that friend
+(P7), so its copy does not shrink. The damaged object is not deleted on
+the owner's initiative: it may be the only copy of something, and a
+damaged pack can still hold intact blobs. Stopping the set's copy on
+that friend and starting it again (§21.6.2) is the way out.
+
+**Tests.** `internal/prunelog`: append, load, compact, a file cut at
+every byte, refused names. `internal/mirror`:
+`TestLocalLossIsNotPropagated` (a pack lost locally, a retention that
+forgets nothing, no delete, the friend's copy passes `restic check`),
+`TestNewerHistoryOnFriendIsKept` (the friend holds a newer snapshot, the
+local retention prunes, no delete; after the merge, which skips the
+pruned names, exactly the pruned objects go), `TestMergeSkipAll`.
+`internal/daemon`: `TestLateFriendNewerHistoryIsMerged` (§22.8.2's
+scenario with the second friend added after the fetch). `test/e2e`:
+`TestLocalLossIsNotPropagated` (two bwfd, default retention, the lost
+pack stays served by the friend, is not in its hold, and comes home),
+`TestMirrorAddOnly` (a hand-run prune).
 
 ### 21.9 State schema v5
 
@@ -9050,7 +9174,7 @@ type SetPurgeList struct { Purges []SetPurge `json:"purges"` } // never null
   `moved_bytes`, `moved_snapshots`, *(review)* `moved_keys` and, my_data only, `purge *SetPurge`
   (`omitempty`) for an orphan being purged.
 - `MirrorState` gains `deleted_files`, `extra_remote`, `delete_skipped`,
-  `last_propagated_at`.
+  `last_propagated_at` and *(§21.8.5)* `unknown_remote`.
 - `AlertSettings` gains `HoldBurstPercent *int \`json:"hold_burst_percent,omitempty"\``.
 - `WebSettings` gains `ACME *ACMESettings` and `WebStatus` gains `ACME`
   (§21.12.4).
@@ -11014,6 +11138,12 @@ REST client, timeouts and listing bounds as a round, §19.10.1):
 
 #### 22.8.2 Merge from the other friends
 
+A pairing enters `merge_pending` at the first fetch (every other
+friend the set goes to, §22.8.1) and *(§21.8.5)* whenever a mirror round
+finds that it holds objects of the set that are neither in the local
+repository nor in the set's prune log: a friend added to the set after
+the fetch, or a local repository that lost files.
+
 For each pairing in `merge_pending`, as soon as it is connected and its
 report lists the set (automatic, no click; `POST /v1/sets/{ref}/fetch`
 with that friend as `from` starts it at once), a merge job:
@@ -11026,7 +11156,9 @@ with that friend as `from` starts it at once), a merge job:
   `merge_config_differs` (and §21.8.1 P3 already keeps propagation to it
   off);
 - for `keys`, `data`, `index`, `snapshots` in that order: downloads the
-  names the friend lists and the local repository lacks, with the
+  names the friend lists and the local repository lacks *(§21.8.5:
+  except those in the set's prune log, which the retention removed and
+  a round deletes there)*, with the
   hash and size checks of §22.8.1 step 2 (and its stop before the next
   type after a damaged object). *(Review round, §22.18: never straight
   into the local repository. A hash check proves only that an object is

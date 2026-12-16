@@ -40,8 +40,13 @@ func deleteObject(ctx context.Context, client *http.Client, remoteURL string, t 
 	return nil
 }
 
-// deleteStages runs the delete stages of a round (§21.8.2) when P3 and P4
-// hold; it records why not otherwise. Complete means: every upload of the
+// SkipUnknown is Result.DeleteSkipped of a round that sent no delete
+// because the friend holds objects that are neither in the local
+// repository nor removed by its retention (§21.8.1 P8).
+const SkipUnknown = "the friend holds objects this server did not remove"
+
+// deleteStages runs the delete stages of a round (§21.8.2) when P3, P4
+// and P8 hold; it records why not otherwise. Complete means: every upload of the
 // round is done (pending is always empty here, since a failed upload ends
 // the round before this stage; the check is defence in depth), nothing
 // local was corrupt or vanished, and the friend holds no object damaged
@@ -58,6 +63,12 @@ func (m *round) deleteStages(ctx context.Context) error {
 		return nil
 	case len(m.local["snapshots"]) == 0:
 		m.res.DeleteSkipped = "no local snapshot"
+		return nil
+	case m.res.UnknownRemote > 0:
+		// P8: what the friend holds beyond the local repository and its
+		// prune log may be the only copy of something (and a snapshot or
+		// an index among it may need the packs the prune removed here).
+		m.res.DeleteSkipped = SkipUnknown
 		return nil
 	}
 	d := deleter{
@@ -204,14 +215,14 @@ func PurgeRound(ctx context.Context, cfg PurgeConfig) (PurgeResult, error) {
 	more := map[string]bool{}
 	missing := 0
 	for _, typ := range deleteOrder {
-		l, err := listRemote(ctx, cfg.Client, cfg.RemoteURL, t.List, typ, nil, cfg.MaxDeletes)
+		l, err := listRemote(ctx, cfg.Client, cfg.RemoteURL, t.List, typ, nil, nil, cfg.MaxDeletes)
 		if err != nil {
 			return res, err
 		}
 		if l.missing {
 			missing++
 		}
-		names[typ], more[typ] = l.extra, l.extraTotal > len(l.extra)
+		names[typ], more[typ] = l.extra, l.wantedTotal > len(l.extra)
 		res.Listed += l.extraTotal
 	}
 	res.Missing = missing == len(deleteOrder)

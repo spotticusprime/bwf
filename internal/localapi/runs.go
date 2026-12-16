@@ -106,6 +106,10 @@ type MirrorState struct {
 	ExtraRemote      int       `json:"extra_remote"`
 	DeleteSkipped    string    `json:"delete_skipped,omitempty"`
 	LastPropagatedAt time.Time `json:"last_propagated_at,omitzero"`
+	// UnknownRemote counts the objects of ExtraRemote that this server's
+	// retention did not remove (contracts §21.8.5): lost here, or never
+	// here. They are never deleted there; the copy is merged first.
+	UnknownRemote int `json:"unknown_remote,omitempty"`
 }
 
 // Warning codes of slice 2. Set and box warnings use Side "".

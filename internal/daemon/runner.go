@@ -838,10 +838,20 @@ func (d *Daemon) prune(ctx context.Context, r *restic.Restic, l *setLive, set st
 		}
 		return
 	}
-	err := r.ForgetPrune(ctx, repo, restic.Retention{
+	// What the retention removes is recorded (contracts §21.8.5): a
+	// friend's copy loses only that.
+	before, err := d.listForRetention(id)
+	if err != nil {
+		l.rw.Unlock()
+		d.log.Warn("retention skipped: listing the local repository failed", "set_id", id, "label", set.Label, "err", err)
+		d.event(evBackup, "", "", "Applying the retention of %q failed: %s", set.Label, err)
+		return
+	}
+	err = r.ForgetPrune(ctx, repo, restic.Retention{
 		KeepDaily: set.Retention.KeepDaily, KeepWeekly: set.Retention.KeepWeekly,
 		KeepMonthly: set.Retention.KeepMonthly, KeepYearly: set.Retention.KeepYearly,
 	})
+	d.recordPruned(id, set.Label, before)
 	l.rw.Unlock()
 	if ctx.Err() != nil {
 		return
