@@ -36,6 +36,27 @@ import (
 // maxRestoreJobs bounds the finished restore jobs kept in memory.
 const maxRestoreJobs = 20
 
+// trimFinished drops the oldest finished jobs of jobs (oldest first) until
+// at most max are left. A running job is never dropped, however many
+// newer ones there are: its status and its cancel are looked up by id in
+// this list, and so is the rule that one job at a time reads from a
+// source (a long restore from a slow friend outlasts many short ones).
+func trimFinished[T any](jobs []*T, max int, running func(*T) bool) []*T {
+	over := len(jobs) - max
+	if over <= 0 {
+		return jobs
+	}
+	return slices.DeleteFunc(jobs, func(j *T) bool {
+		if over > 0 && !running(j) {
+			over--
+			return true
+		}
+		return false
+	})
+}
+
+func restoreRunning(j *localapi.RestoreJob) bool { return j.State == localapi.RestoreRunning }
+
 // restoreState holds the restore jobs (in memory only).
 type restoreState struct {
 	mu   sync.Mutex
@@ -422,10 +443,7 @@ func (d *Daemon) handleRestore(_ http.ResponseWriter, r *http.Request) (any, err
 		d.restores.cancel = map[string]context.CancelFunc{}
 	}
 	d.restores.cancel[id] = cancel
-	d.restores.jobs = append(d.restores.jobs, job)
-	if n := len(d.restores.jobs) - maxRestoreJobs; n > 0 {
-		d.restores.jobs = slices.Delete(d.restores.jobs, 0, n)
-	}
+	d.restores.jobs = trimFinished(append(d.restores.jobs, job), maxRestoreJobs, restoreRunning)
 	out := *job
 	d.restores.mu.Unlock()
 

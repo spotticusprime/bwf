@@ -12,6 +12,10 @@ minor version may change things that a patch version would not).
   repository's address, so the GitHub container registry links them to it.
 
 ### Fixed
+- A long restore (or a merge of a friend's copy) no longer drops out of
+  the job list once 20 newer jobs have started. Its status and its
+  cancel then answered "no such job", and a second restore from the same
+  place could start beside it.
 - The `.deb` packages are reproducible again: their `Installed-Size` came
   from the build machine's filesystem blocks, so a rebuild elsewhere
   differed in that field (the files inside were always identical).

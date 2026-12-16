@@ -1891,10 +1891,7 @@ func (d *Daemon) handleDeviceRestore(_ http.ResponseWriter, r *http.Request) (an
 		d.restores.cancel = map[string]context.CancelFunc{}
 	}
 	d.restores.cancel[id] = cancel
-	d.restores.jobs = append(d.restores.jobs, job)
-	if n := len(d.restores.jobs) - maxRestoreJobs; n > 0 {
-		d.restores.jobs = slices.Delete(d.restores.jobs, 0, n)
-	}
+	d.restores.jobs = trimFinished(append(d.restores.jobs, job), maxRestoreJobs, restoreRunning)
 	out := *job
 	d.restores.mu.Unlock()
 	d.event(evDevice, "", "", "Restoring snapshot %s into %s.", snap.ShortID, restorePlaces(plan))

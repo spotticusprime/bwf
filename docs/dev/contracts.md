@@ -5799,7 +5799,10 @@ while `tunnelUp`). No password is involved.
   written on the friend, not even a lock, so they also work when its
   quota is full; measured with 0.18.0) and need the friend connected
   (`409` otherwise). A local restore waits for the set's lock; a local listing answers `409` while a backup, retention or check runs.
-  Restore jobs live in memory (the last 20); `files` and `bytes` count
+  Restore jobs live in memory (the last 20 finished ones, and every
+  running one: a running job is never dropped from the list, since its
+  status, its cancel and the one-at-a-time rule look it up there);
+  `files` and `bytes` count
   what is in the target afterwards; `--include` paths are absolute and
   matched literally. `POST /v1/recovery/import` also answers
   `miscopied` (positions) and `notice` in `RecoveryStatus` and sets
@@ -11068,7 +11071,7 @@ Bytes count against nothing on the friend. A full local disk ends the job
 with the system's error text. `FetchJob{id, set_id, from, kind
 ("fetch"|"merge"), state ("running"|"done"|"failed"), started_at,
 ended_at, files, bytes, damaged, error}`; the last 20 in memory, like
-restore jobs; `GET /v1/fetches/{id}`, `POST /v1/fetches/{id}/cancel`.
+restore jobs (a running one is never dropped); `GET /v1/fetches/{id}`, `POST /v1/fetches/{id}/cancel`.
 
 After the fetch the local repository equals the friend's copy, so the
 next mirror round to that friend has nothing to upload; to the set's

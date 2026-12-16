@@ -23,7 +23,7 @@ import (
 	"github.com/backupwithfriends/bwf/internal/state"
 )
 
-// maxFetchJobs bounds the jobs kept in memory.
+// maxFetchJobs bounds the finished jobs kept in memory (trimFinished).
 const maxFetchJobs = 20
 
 // fetchWorkPrefix names the work directory of a first fetch, beside the
@@ -169,10 +169,8 @@ func (d *Daemon) startFetch(id, pid, kind string) (localapi.FetchJob, error) {
 	}
 	d.fetches.mergeTried[id][pid] = time.Now()
 	d.fetches.cancel[jid] = cancel
-	d.fetches.jobs = append(d.fetches.jobs, job)
-	if n := len(d.fetches.jobs) - maxFetchJobs; n > 0 {
-		d.fetches.jobs = slices.Delete(d.fetches.jobs, 0, n)
-	}
+	d.fetches.jobs = trimFinished(append(d.fetches.jobs, job), maxFetchJobs,
+		func(j *localapi.FetchJob) bool { return j.State == localapi.FetchRunning })
 	out := *job
 	d.fetches.mu.Unlock()
 	d.log.Info("fetch started", "set_id", id, "label", label, "from", name, "kind", kind)
