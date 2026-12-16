@@ -18379,7 +18379,7 @@ Everything below is produced by `scripts/release.sh` into `dist/VERSION/`
 | RPM package | `bwf-RPMVERSION-1.ARCH.rpm` | x86_64, aarch64 | §27.7 |
 | Windows MSI | `bwf-VERSION-windows-amd64.msi` | windows amd64 only (restic publishes no windows/arm64 binary; Windows on Arm runs it emulated) | §27.10 |
 | macOS inputs | `macos/bwf-VERSION-macos-inputs.tar.gz` | darwin amd64, arm64 | `bwfd`, `bwf` (built here, `CGO_ENABLED=0`), the verified restic binaries, the `packaging/macos` scripts: everything a Mac needs except `bwf-tray`, which it builds itself (§27.11) |
-| Checksums | `SHA256SUMS` | | `sha256sum` format (two spaces, file name relative to `dist/VERSION/`, sorted by name) over every file above |
+| Checksums | `SHA256SUMS` | | `sha256sum` format (two spaces, file name relative to `dist/VERSION/`, sorted by name) over every file above. *(After 0.1.0:)* the copy published with a GitHub Release has base names instead (`scripts/flat-sums.sh`, run by `scripts/publish-release.sh`), since a release's files have no folder; two files with one base name stop the publication |
 | Build record | `BUILDINFO.txt` | | VERSION, commit, `SOURCE_DATE_EPOCH`, each base image reference with digest, each tool's version as reported inside its container, the restic version and checksums, the result of the reproducibility check. No host name, user name or host path |
 
 ### 27.3 Repository layout (new files)

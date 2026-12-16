@@ -65,8 +65,13 @@ Download the files from the releases page,
 <https://github.com/BackupWithFriends/bwf/releases/latest>. Every file is
 listed with its SHA-256 in `SHA256SUMS` there; check the ones you
 downloaded with `sha256sum -c --ignore-missing SHA256SUMS` before you use
-them. Or build them yourself with `scripts/release.sh` (see
-`building.md`).
+them. The command prints `NAME: OK` for each file it checked: see that
+every file you downloaded is among them, since a file it does not find in
+the list is passed over without a word. (Release 0.1.0's `SHA256SUMS`
+lists the macOS packages and the image archives with a folder in their
+names, `macos/` and `images/`, so the command passes them over; for those
+compare the output of `sha256sum FILE` with the file's line by eye.) Or
+build the files yourself with `scripts/release.sh` (see `building.md`).
 
 ## 2. A server with Docker
 

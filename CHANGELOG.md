@@ -12,6 +12,10 @@ minor version may change things that a patch version would not).
   repository's address, so the GitHub container registry links them to it.
 
 ### Fixed
+- The `SHA256SUMS` on the releases page now names every file as the page
+  does. In 0.1.0 it lists the macOS packages and the image archives with
+  a folder in front (`macos/`, `images/`), so `sha256sum -c
+  --ignore-missing SHA256SUMS` passes them over without checking them.
 - The `.deb` packages are reproducible again: their `Installed-Size` came
   from the build machine's filesystem blocks, so a rebuild elsewhere
   differed in that field (the files inside were always identical).

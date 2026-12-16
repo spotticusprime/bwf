@@ -21,8 +21,9 @@ your own.
 
 It is free software, MIT-licensed. **Download** the installers, packages
 and archives from the [releases page](https://github.com/BackupWithFriends/bwf/releases/latest);
-the server image is `ghcr.io/backupwithfriends/bwf`. Check the files with
-`sha256sum -c SHA256SUMS`. You can also build every file yourself (see
+the server image is `ghcr.io/backupwithfriends/bwf`. Check the files you
+downloaded with `sha256sum -c --ignore-missing SHA256SUMS`: it prints a
+line for each file it checked. You can also build every file yourself (see
 [docs/building.md](docs/building.md)).
 
 ## The parts

@@ -125,6 +125,15 @@ find . -type f ! -name SHA256SUMS ! -name BUILDINFO.txt | sed 's|^\./||' | LC_AL
 sha256sum -c SHA256SUMS
 ```
 
+The names in it are paths inside `dist/0.1.0/` (`images/...`,
+`macos/...`), which the check above needs. A GitHub Release holds every
+file under its base name, so `publish-release.sh` (section 5) does not
+upload this file as it is: it uploads the same list with base names,
+made by `scripts/flat-sums.sh`, which stops if two files have the same
+name. (0.1.0 was published with the paths in it: beside downloaded
+files, `sha256sum -c --ignore-missing SHA256SUMS` passes over its nine
+files from `images/` and `macos/`, the macOS packages among them.)
+
 `SHA256SUMS` is the only integrity check there is today: see the
 open items for signing it.
 
@@ -186,7 +195,7 @@ against the release directory:
 <section id="download" class="wrap">
   <h2>Download</h2>
   <p>Version 0.1.0. Check each file against <a href="BASE/SHA256SUMS">SHA256SUMS</a>
-  (<code>sha256sum -c SHA256SUMS</code>).</p>
+  (<code>sha256sum -c --ignore-missing SHA256SUMS</code>).</p>
   <div class="grid">
     <div>
       <h3>A server</h3>

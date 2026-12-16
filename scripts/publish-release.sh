@@ -10,8 +10,10 @@
 # and covers both macOS packages, the tag vVERSION exists on GitHub and is
 # HEAD's), then makes a DRAFT GitHub Release vVERSION with every file of
 # the directory (images/ too) and the CHANGELOG section of the version as
-# its text. A draft is seen by the repository's writers only: read it on
-# GitHub, then publish it there or with
+# its text. The release's SHA256SUMS names each file as the release does,
+# without its folder (scripts/flat-sums.sh). A draft is seen by the
+# repository's writers only: read it on GitHub, then publish it there or
+# with
 #
 #   gh release edit vVERSION --draft=false
 #
@@ -34,7 +36,7 @@ IMAGES=0
 while [ $# -gt 0 ]; do
 	case $1 in
 	--images) IMAGES=1; shift ;;
-	-h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+	-h|--help) sed -n '2,28p' "$0"; exit 0 ;;
 	--*) echo "unknown option $1" >&2; exit 2 ;;
 	*) break ;;
 	esac
@@ -75,7 +77,7 @@ awk -v v="$VERSION" '
 grep -q . "$NOTES" || fail "CHANGELOG.md has no section [$VERSION]"
 {
 	echo
-	echo "Check the files with \`sha256sum -c SHA256SUMS\`. The Windows and macOS installers are not Apple- or Microsoft-signed: see the user guide for opening them."
+	echo "Check the files you downloaded with \`sha256sum -c --ignore-missing SHA256SUMS\` in the folder that holds them and SHA256SUMS: it prints a line for each file it checked. The Windows and macOS installers are not Apple- or Microsoft-signed: see the user guide for opening them."
 } >>"$NOTES"
 
 # 4. The draft release, or with --images the images of the published one.
@@ -87,12 +89,20 @@ else
 	if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
 		fail "a release $TAG exists already; nothing changed"
 	fi
-	mapfile -t files < <(cd "$DIST" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)
-	# A release asset has a flat name: the file names are unique already.
-	args=()
+	# A release asset has a flat name, so the SHA256SUMS that goes with
+	# the assets names each file without its folder. The directory's own
+	# SHA256SUMS (checked above) has images/ and macos/ in its names: beside
+	# downloaded files, sha256sum -c --ignore-missing would skip those
+	# files without a word. flat-sums.sh also stops on two equal names.
+	FLAT=$(mktemp -d)
+	trap 'rm -rf "$NOTES" "$FLAT"' EXIT
+	bash "$ROOT/scripts/flat-sums.sh" "$DIST/SHA256SUMS" >"$FLAT/SHA256SUMS" || fail "SHA256SUMS could not be written with flat names"
+	[ "$(grep -c . "$FLAT/SHA256SUMS")" -eq "$listed" ] || fail "the flat SHA256SUMS does not list $listed files"
+	mapfile -t files < <(cd "$DIST" && find . -type f ! -path ./SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort)
+	args=("$FLAT/SHA256SUMS")
 	for f in "${files[@]}"; do args+=("$DIST/$f"); done
 	gh release create "$TAG" --repo "$REPO" --verify-tag --draft --title "bwf $VERSION" --notes-file "$NOTES" "${args[@]}"
-	echo "draft release $TAG made with ${#files[@]} files: gh release view $TAG --repo $REPO --web"
+	echo "draft release $TAG made with ${#args[@]} files: gh release view $TAG --repo $REPO --web"
 	exit 0
 fi
 

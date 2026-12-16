@@ -114,8 +114,12 @@ All files below are in `dist/VERSION/`, with `OS-ARCH` in Go's names.
 | `SHA256SUMS` | `sha256sum` format, over every file above |
 | `BUILDINFO.txt` | VERSION, commit, `SOURCE_DATE_EPOCH`, each base image with its digest, each tool's version as reported inside its container, the restic version and checksums, and the result of the reproducibility check |
 
-Verify a download or a copy with `sha256sum -c SHA256SUMS` in that
-directory.
+Verify a copy of the directory with `sha256sum -c SHA256SUMS` in it. The
+names in the list are paths inside the directory (`images/...`,
+`macos/...`). A GitHub Release holds every file under its base name, so
+`scripts/publish-release.sh` publishes the list with base names
+(`scripts/flat-sums.sh`): beside files downloaded from a release, use
+`sha256sum -c --ignore-missing SHA256SUMS`.
 
 ### Why the Go build runs in a container
 
